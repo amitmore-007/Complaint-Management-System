@@ -2,6 +2,11 @@ import express from 'express';
 import {
   checkIn,
   markAbsent,
+  requestAttendance,
+  listRequests,
+  reviewRequest,
+  getCalendar,
+  saveCalendar,
   startBreak,
   endBreak,
   checkOut,
@@ -20,14 +25,19 @@ const router = express.Router();
 // any authenticated user
 router.post('/check-in', authenticateAny, checkIn);
 router.post('/absent', authenticateAny, markAbsent);
+router.post('/request', authenticateAny, requestAttendance);
 router.post('/break/start', authenticateAny, startBreak);
 router.post('/break/end', authenticateAny, endBreak);
 router.post('/check-out', authenticateAny, checkOut);
 router.get('/today', authenticateAny, getToday);
 router.get('/history', authenticateAny, getHistory);
+router.get('/calendar', authenticateAny, getCalendar);
 
 // admin only
 router.get('/summary', authenticateAdmin, getSummary);
+router.get('/requests', authenticateAdmin, listRequests);
+router.patch('/requests/:id', authenticateAdmin, reviewRequest);
+router.put('/calendar', authenticateAdmin, saveCalendar);
 router.get('/', authenticateAdmin, listAll);
 
 // portal (token-link based, no login required)

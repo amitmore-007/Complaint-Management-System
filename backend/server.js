@@ -8,6 +8,7 @@ import connectDB from "./config/database.js";
 import { seedStores } from "./utils/seedStores.js";
 import { startSmartDevicePoller } from "./services/smartDeviceService.js";
 import { startDailyReportScheduler } from "./services/dailyReportService.js";
+import { startAutoAbsentScheduler } from "./services/autoAbsentService.js";
 
 // Route imports
 import authRoutes from "./routes/authRoutes.js";
@@ -99,6 +100,9 @@ const startServer = async () => {
 
   // WhatsApp daily summary to admins; catches up any day the cron missed.
   startDailyReportScheduler();
+
+  // Marks absent anyone who missed the check-in window; catches up a missed day.
+  startAutoAbsentScheduler();
 
   // Start server
   app.listen(PORT, "0.0.0.0", () => {

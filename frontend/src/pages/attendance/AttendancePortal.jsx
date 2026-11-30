@@ -49,7 +49,31 @@ const StatusPill = ({ status }) => {
         Absent
       </span>
     );
+  if (status === 'pending')
+    return (
+      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-semibold bg-amber-100 text-amber-700">
+        <span className="w-2 h-2 rounded-full bg-amber-500" />
+        Pending Approval
+      </span>
+    );
+  if (status === 'present')
+    return (
+      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-semibold bg-blue-100 text-blue-700">
+        <span className="w-2 h-2 rounded-full bg-blue-500" />
+        Request Approved
+      </span>
+    );
   return null;
+};
+
+const absentNote = (record) => {
+  const req = record.request;
+  if (req?.status === 'pending') return 'Request sent · waiting for admin approval';
+  if (req?.status === 'rejected') {
+    return req.rejectionReason ? `Request rejected: ${req.rejectionReason}` : 'Request rejected by admin';
+  }
+  if (record.absentSource === 'auto') return 'Did not check in during the check-in window';
+  return record.absentReason ? `Reason: ${record.absentReason}` : null;
 };
 
 // ── PIN input ─────────────────────────────────────────────────────────────
@@ -110,6 +134,7 @@ const AttendancePortal = () => {
   const [sessionToken, setSessionToken] = useState(null);
   const [userName, setUserName]         = useState('');
   const [attendance, setAttendance]     = useState(null);
+  const [checkInWindow, setCheckInWindow] = useState(null);
 
   const saveSession = (tok, name) => {
     localStorage.setItem(SESSION_KEY(token), tok);
@@ -132,6 +157,7 @@ const AttendancePortal = () => {
         headers: { Authorization: `Bearer ${tok}` },
       });
       setAttendance(data.attendance);
+      setCheckInWindow(data.checkInWindow || null);
       setUserName(data.user.name);
       setScreen('actions');
     } catch (err) {
@@ -179,6 +205,10 @@ const AttendancePortal = () => {
       reason = window.prompt('Mark yourself absent today?\nReason (optional):', '');
       if (reason === null) return; // cancelled
     }
+    if (action === 'request') {
+      reason = window.prompt('Send attendance request to admin?\nReason (e.g. night shift):', '');
+      if (reason === null) return; // cancelled
+    }
 
     setActing(true);
     try {
@@ -187,11 +217,12 @@ const AttendancePortal = () => {
         { action, reason },
         { headers: { Authorization: `Bearer ${sessionToken}` } }
       );
-      const labels = { check_in: 'Checked In', check_out: 'Checked Out', break_start: 'Break Started', break_end: 'Break Ended', mark_absent: 'Marked Absent' };
+      const labels = { check_in: 'Checked In', check_out: 'Checked Out', break_start: 'Break Started', break_end: 'Break Ended', mark_absent: 'Marked Absent', request: 'Request Sent' };
       setActionDone(labels[action] || 'Done');
       setAttendance(data.attendance);
       setScreen('done');
-      setTimeout(() => setScreen('actions'), 2200);
+      // Refetch so the check-in window is current too, not just the record.
+      setTimeout(() => fetchStatus(sessionToken), 2200);
     } catch (err) {
       if (err?.response?.status === 401) { clearSession(); return; }
       alert(err?.response?.data?.message || 'Something went wrong.');
@@ -201,7 +232,11 @@ const AttendancePortal = () => {
   };
 
   const status = attendance?.currentStatus || null;
-  const today = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const requestStatus = attendance?.request?.status;
+  const windowOpen = checkInWindow?.isOpen ?? true;
+  const canRequest = !windowOpen && (!status || (status === 'absent' && !requestStatus));
+  const note = status === 'absent' ? absentNote(attendance) : null;
+  const today =new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex flex-col items-center justify-center p-4">
@@ -272,13 +307,30 @@ const AttendancePortal = () => {
               <div className="text-center">
                 <p className="text-lg font-bold text-gray-900 dark:text-white">{userName}</p>
                 <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">{today}</p>
+                {checkInWindow?.offDay ? (
+                  <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mt-1">
+                    {checkInWindow.offDay.name} · no absent today, check in only if working
+                  </p>
+                ) : checkInWindow && (
+                  <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
+                    Check-in {checkInWindow.opensAt} – {checkInWindow.closesAt}
+                  </p>
+                )}
               </div>
 
               {attendance ? (
                 <div className="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4 space-y-2 text-center">
-                  <StatusPill status={status} />
-                  {status === 'absent' && attendance.absentReason && (
-                    <p className="text-xs text-gray-500 dark:text-gray-400 break-words">Reason: {attendance.absentReason}</p>
+                  <StatusPill status={status === 'absent' && requestStatus === 'pending' ? 'pending' : status} />
+                  {note && (
+                    <p className={`text-xs break-words ${requestStatus === 'rejected' ? 'text-red-600' : 'text-gray-500 dark:text-gray-400'}`}>{note}</p>
+                  )}
+                  {attendance.offDay && status !== 'absent' && (
+                    <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                      {attendance.offDay.type === 'holiday' ? `Worked on holiday · ${attendance.offDay.name}` : 'Worked on weekly off'}
+                    </p>
+                  )}
+                  {status === 'present' && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Check in to track your hours.</p>
                   )}
                   {attendance.checkInTime && (
                     <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -286,7 +338,7 @@ const AttendancePortal = () => {
                       {attendance.checkOutTime && ` · Out ${fmtTime(attendance.checkOutTime)}`}
                     </p>
                   )}
-                  {status !== 'absent' && (
+                  {status !== 'absent' && status !== 'present' && (
                     <p className="text-xs font-mono text-gray-500 dark:text-gray-400">
                       Work {toHM(attendance.totalWorkSeconds)}
                     </p>
@@ -299,14 +351,29 @@ const AttendancePortal = () => {
               )}
 
               <div className="space-y-2.5">
+                {canRequest && (
+                  <p className="text-xs text-center text-amber-700 bg-amber-50 dark:bg-amber-500/10 dark:text-amber-300 rounded-lg px-3 py-2">
+                    {checkInWindow?.phase === 'before'
+                      ? `Check-in opens at ${checkInWindow.opensAt}. Starting earlier (e.g. night shift)? Send a request to admin.`
+                      : `Check-in closed at ${checkInWindow?.closesAt}. Send a request to admin to be marked present.`}
+                  </p>
+                )}
                 {!status && (
                   <>
-                    <ActionBtn label="Check In" color="green" icon="login" onClick={() => handleAction('check_in')} loading={acting} />
+                    {windowOpen
+                      ? <ActionBtn label="Check In" color="green" icon="login" onClick={() => handleAction('check_in')} loading={acting} />
+                      : <ActionBtn label="Request Attendance" color="amber" icon="send" onClick={() => handleAction('request')} loading={acting} />}
                     <ActionBtn label="Mark Absent" color="red" icon="absent" onClick={() => handleAction('mark_absent')} loading={acting} />
                   </>
                 )}
-                {status === 'absent' && (
+                {status === 'absent' && windowOpen && (
                   <ActionBtn label="Came in after all? Check In" color="green" icon="login" onClick={() => handleAction('check_in')} loading={acting} />
+                )}
+                {status === 'absent' && canRequest && (
+                  <ActionBtn label="Request Attendance" color="amber" icon="send" onClick={() => handleAction('request')} loading={acting} />
+                )}
+                {status === 'present' && (
+                  <ActionBtn label="Check In" color="green" icon="login" onClick={() => handleAction('check_in')} loading={acting} />
                 )}
                 {status === 'working' && (
                   <>

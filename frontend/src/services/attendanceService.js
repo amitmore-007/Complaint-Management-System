@@ -12,6 +12,31 @@ export const attendanceService = {
     return data.attendance;
   },
 
+  requestAttendance: async (reason) => {
+    const { data } = await api.post(endpoints.attendance.request, { reason });
+    return data.attendance;
+  },
+
+  listRequests: async (params = {}) => {
+    const { data } = await api.get(endpoints.attendance.requests, { params });
+    return data.records;
+  },
+
+  reviewRequest: async ({ id, action, reason }) => {
+    const { data } = await api.patch(endpoints.attendance.reviewRequest(id), { action, reason });
+    return data.attendance;
+  },
+
+  getCalendar: async () => {
+    const { data } = await api.get(endpoints.attendance.calendar);
+    return data.calendar;
+  },
+
+  saveCalendar: async ({ weeklyOff, holidays }) => {
+    const { data } = await api.put(endpoints.attendance.calendar, { weeklyOff, holidays });
+    return data.calendar;
+  },
+
   startBreak: async () => {
     const { data } = await api.post(endpoints.attendance.breakStart);
     return data.attendance;
@@ -27,9 +52,10 @@ export const attendanceService = {
     return data.attendance;
   },
 
+  /** Today's record plus the server's view of the check-in window. */
   getToday: async () => {
     const { data } = await api.get(endpoints.attendance.today);
-    return data.attendance;
+    return { attendance: data.attendance, checkInWindow: data.checkInWindow };
   },
 
   listAll: async (params = {}) => {

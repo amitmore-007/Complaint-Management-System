@@ -6,14 +6,36 @@ export const attendanceKeys = {
   history: () => ['attendance', 'history'],
   summary: (date) => ['attendance', 'summary', date],
   all: (params = {}) => ['attendance', 'all', params],
+  requests: (params = {}) => ['attendance', 'requests', params],
+  calendar: () => ['attendance', 'calendar'],
 };
 
+export const useAttendanceCalendar = (options = {}) => {
+  return useQuery({
+    queryKey: attendanceKeys.calendar(),
+    queryFn: attendanceService.getCalendar,
+    staleTime: 5 * 60_000,
+    ...options,
+  });
+};
+
+// Refetched each minute so the window opening/closing shows without a reload.
 export const useTodayAttendance = () => {
   return useQuery({
     queryKey: attendanceKeys.today(),
     queryFn: attendanceService.getToday,
     staleTime: 0,
     refetchOnMount: 'always',
+    refetchInterval: 60_000,
+  });
+};
+
+export const useAttendanceRequests = (params = {}, options = {}) => {
+  return useQuery({
+    queryKey: attendanceKeys.requests(params),
+    queryFn: () => attendanceService.listRequests(params),
+    staleTime: 0,
+    ...options,
   });
 };
 
@@ -53,12 +75,17 @@ const useMutateAttendance = (mutationFn) => {
       queryClient.invalidateQueries({ queryKey: attendanceKeys.history() });
       queryClient.invalidateQueries({ queryKey: ['attendance', 'all'] });
       queryClient.invalidateQueries({ queryKey: ['attendance', 'summary'] });
+      queryClient.invalidateQueries({ queryKey: ['attendance', 'requests'] });
+      queryClient.invalidateQueries({ queryKey: ['attendance', 'calendar'] });
     },
   });
 };
 
 export const useCheckIn = () => useMutateAttendance(attendanceService.checkIn);
 export const useMarkAbsent = () => useMutateAttendance(attendanceService.markAbsent);
+export const useRequestAttendance = () => useMutateAttendance(attendanceService.requestAttendance);
+export const useReviewRequest = () => useMutateAttendance(attendanceService.reviewRequest);
+export const useSaveCalendar = () => useMutateAttendance(attendanceService.saveCalendar);
 export const useStartBreak =() => useMutateAttendance(attendanceService.startBreak);
 export const useEndBreak = () => useMutateAttendance(attendanceService.endBreak);
 export const useCheckOut = () => useMutateAttendance(attendanceService.checkOut);

@@ -1,6 +1,6 @@
 ﻿import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Users, Clock, Coffee, LogIn, LogOut, UserX, CalendarX, Play, RefreshCw, Download, Loader2 } from 'lucide-react';
+import { Users, Clock, Coffee, LogIn, LogOut, UserX, CalendarX, Play, RefreshCw, Download, Loader2, BadgeCheck, Check, X, Inbox, CalendarDays, PartyPopper } from 'lucide-react';
 import dayjs from 'dayjs';
 import writeXlsxFile from 'write-excel-file/browser';
 import toast from 'react-hot-toast';
@@ -11,7 +11,9 @@ import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import { useTheme } from '../../context/ThemeContext';
-import { useAllAttendance, useAttendanceSummary } from '../../hooks/useAttendance';
+import { useAllAttendance, useAttendanceSummary, useAttendanceRequests, useReviewRequest } from '../../hooks/useAttendance';
+import useAuthStore from '../../store/authStore';
+import HolidayCalendarDialog from './components/HolidayCalendarDialog';
 
 // â”€â”€ helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -62,6 +64,18 @@ const StatusBadge = ({ status }) => {
         <span className="w-1.5 h-1.5 rounded-full bg-red-500" />Absent
       </span>
     );
+  if (status === 'pending')
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />Pending Approval
+      </span>
+    );
+  if (status === 'present')
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-700">
+        <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />Present (Approved)
+      </span>
+    );
   return (
     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-gray-100 text-gray-500">
       <span className="w-1.5 h-1.5 rounded-full bg-gray-400" />Checked Out
@@ -94,6 +108,203 @@ const LiveWorkTime = ({ totalWorkSeconds, currentSessionStart, isWorking }) => {
 
 // â”€â”€ main component â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+// Present on a holiday / weekly off: a normal day, just labelled.
+const workedOffDayLabel = (r) =>
+  r.offDay && r.currentStatus !== 'absent'
+    ? r.offDay.type === 'holiday' ? `Worked on holiday · ${r.offDay.name}` : 'Worked on weekly off'
+    : null;
+
+const displayStatus = (r) =>
+  r.currentStatus === 'absent' && r.request?.status === 'pending' ? 'pending' : r.currentStatus;
+
+const absentNote = (r) => {
+  const req = r.request;
+  if (req?.status === 'rejected') {
+    return `Request rejected${req.reviewedByName ? ` by ${req.reviewedByName}` : ''}${req.rejectionReason ? `: ${req.rejectionReason}` : ''}`;
+  }
+  if (req?.status === 'pending') return req.reason ? `Request: ${req.reason}` : 'Request sent';
+  if (r.absentSource === 'auto') return 'Missed check-in window';
+  return r.absentReason || '';
+};
+
+// ── pending requests ─────────────────────────────────────────────────────────
+
+const RequestRow = ({ r, isDarkMode, isOwn, review, busy }) => {
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState('');
+  const roleCfg = ROLE_CFG[r.userRole] || defaultRole;
+
+  const submit = async (action) => {
+    try {
+      await review.mutateAsync({ id: r._id, action, reason: action === 'reject' ? reason.trim() : undefined });
+      toast.success(action === 'approve' ? 'Request approved' : 'Request rejected');
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Could not update request');
+    }
+  };
+
+  const btn = 'h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-lg text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+
+  return (
+    <div className={`px-4 py-3.5 border-t first:border-t-0 ${isDarkMode ? 'border-white/10' : 'border-gray-100'}`}>
+      <div className="flex flex-col md:flex-row md:items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className={`w-9 h-9 rounded-xl ${roleCfg.avatar} flex items-center justify-center flex-shrink-0`}>
+            <span className="text-white text-xs font-bold">{initials(r.userName)}</span>
+          </div>
+          <div className="min-w-0">
+            <p className={`text-sm font-semibold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+              {r.userName}
+              <span className={`ml-2 align-middle inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold ${roleCfg.bg}`}>{roleCfg.label}</span>
+            </p>
+            <p className={`text-xs mt-0.5 ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+              {dayjs(r.date).format('ddd, D MMM')} · requested at {fmtTime(r.request.requestedAt)}
+            </p>
+            <p className={`text-xs mt-1 break-words ${isDarkMode ? 'text-gray-300' : 'text-gray-600'}`}>
+              {r.request.reason || <span className="italic text-gray-400">No reason given</span>}
+            </p>
+          </div>
+        </div>
+
+        {r.request.status !== 'pending' ? (
+          <div className="flex-shrink-0 md:text-right">
+            <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${
+              r.request.status === 'approved' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
+            }`}>
+              {r.request.status === 'approved' ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
+              {r.request.status === 'approved' ? 'Approved' : 'Rejected'}
+            </span>
+            <p className={`text-xs mt-1 ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+              {r.request.reviewedByName ? `by ${r.request.reviewedByName}` : ''}
+              {r.request.reviewedAt && ` · ${dayjs(r.request.reviewedAt).format('D MMM, h:mm A')}`}
+            </p>
+            {r.request.status === 'rejected' && r.request.rejectionReason && (
+              <p className={`text-xs mt-0.5 max-w-[260px] break-words ${isDarkMode ? 'text-red-300' : 'text-red-600'}`}>
+                {r.request.rejectionReason}
+              </p>
+            )}
+          </div>
+        ) : isOwn ? (
+          <p className={`text-xs ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>Your request — another admin must review it</p>
+        ) : !rejecting ? (
+          <div className="flex gap-2 flex-shrink-0">
+            <button onClick={() => submit('approve')} disabled={busy} className={`${btn} bg-green-600 hover:bg-green-700 text-white`}>
+              <Check className="w-4 h-4" />Approve
+            </button>
+            <button
+              onClick={() => setRejecting(true)}
+              disabled={busy}
+              className={`${btn} border ${isDarkMode ? 'border-red-500/30 text-red-400 hover:bg-red-500/10' : 'border-red-200 text-red-600 hover:bg-red-50'}`}
+            >
+              <X className="w-4 h-4" />Reject
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {rejecting && (
+        <div className="mt-3 flex flex-col sm:flex-row gap-2">
+          <input
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            maxLength={300}
+            autoFocus
+            placeholder="Reason (optional) — shown to the employee"
+            className={`flex-1 h-9 px-3 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-red-500/40 ${
+              isDarkMode ? 'bg-white/5 border-white/10 text-white placeholder-gray-600' : 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
+            }`}
+          />
+          <div className="flex gap-2">
+            <button
+              onClick={() => { setRejecting(false); setReason(''); }}
+              disabled={busy}
+              className={`${btn} border ${isDarkMode ? 'border-white/10 text-gray-300 hover:bg-white/5' : 'border-gray-200 text-gray-700 hover:bg-gray-50'}`}
+            >
+              Cancel
+            </button>
+            <button onClick={() => submit('reject')} disabled={busy} className={`${btn} bg-red-600 hover:bg-red-700 text-white`}>
+              Confirm Reject
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const REQUEST_FILTERS = [
+  { key: 'pending', label: 'Pending' },
+  { key: 'approved', label: 'Approved' },
+  { key: 'rejected', label: 'Rejected' },
+  { key: '', label: 'All' },
+];
+
+const RequestsTab = ({ isDarkMode, pendingCount }) => {
+  const { user } = useAuthStore();
+  const [status, setStatus] = useState('pending');
+  const params = status ? { status } : {};
+  const { data: requests = [], isLoading } = useAttendanceRequests(params, { refetchInterval: 60_000 });
+  const review = useReviewRequest();
+  const myId = String(user?.id ?? user?._id ?? '');
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {REQUEST_FILTERS.map((f) => {
+          const active = status === f.key;
+          return (
+            <button
+              key={f.key || 'all'}
+              onClick={() => setStatus(f.key)}
+              className={`h-9 px-4 inline-flex items-center gap-2 rounded-full text-sm font-semibold border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : isDarkMode
+                  ? 'border-white/10 text-gray-300 hover:bg-white/5'
+                  : 'border-gray-200 text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              {f.label}
+              {f.key === 'pending' && pendingCount > 0 && (
+                <span className={`px-1.5 rounded-full text-xs font-bold ${active ? 'bg-white/25' : 'bg-amber-500 text-white'}`}>{pendingCount}</span>
+              )}
+            </button>
+          );
+        })}
+        <p className={`text-xs ml-auto hidden sm:block ${isDarkMode ? 'text-gray-500' : 'text-gray-500'}`}>
+          Approve to mark present · reject to keep absent
+        </p>
+      </div>
+
+      <div className={`rounded-2xl border overflow-hidden shadow-sm ${isDarkMode ? 'bg-[#111] border-white/10' : 'bg-white border-gray-200'}`}>
+        {isLoading ? (
+          <div className="flex justify-center py-16">
+            <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
+          </div>
+        ) : requests.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-16 gap-2">
+            <Inbox className={`w-8 h-8 ${isDarkMode ? 'text-gray-600' : 'text-gray-300'}`} />
+            <p className={`text-sm ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+              {status === 'pending' ? 'No requests waiting. All caught up.' : 'No requests here yet.'}
+            </p>
+          </div>
+        ) : (
+          requests.map((r) => (
+            <RequestRow
+              key={r._id}
+              r={r}
+              isDarkMode={isDarkMode}
+              isOwn={r.userId === myId}
+              review={review}
+              busy={review.isPending}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  );
+};
+
 const AttendanceManagement = () => {
   const { isDarkMode } = useTheme();
   const [filterMode, setFilterMode] = useState('day'); // 'day' | 'month'
@@ -102,6 +313,11 @@ const AttendanceManagement = () => {
   const [roleFilter, setRoleFilter] = useState('');
   const [lastRefresh, setLastRefresh] = useState(new Date());
   const [isExporting, setIsExporting] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [tab, setTab] = useState('attendance'); // 'attendance' | 'requests'
+  // Same query the Requests tab uses, so the badge and the list share a cache.
+  const { data: pendingRequests = [] } = useAttendanceRequests({ status: 'pending' }, { refetchInterval: 60_000 });
+  const pendingCount = pendingRequests.length;
 
   const muiTheme = useMemo(
     () => createTheme({ palette: { mode: isDarkMode ? 'dark' : 'light' } }),
@@ -147,7 +363,11 @@ const AttendanceManagement = () => {
         workTime: toShort(r.totalWorkSeconds),
         breakTime: toShort(r.totalBreakSeconds),
         breaks: r.sessions?.filter((s) => s.type === 'break').length ?? 0,
-        absentReason: r.currentStatus === 'absent' ? r.absentReason || '' : '',
+        absentReason: r.currentStatus === 'absent' ? absentNote(r) : '',
+        request: r.request?.status || '',
+        requestReason: r.request?.reason || '',
+        reviewedBy: r.request?.reviewedByName || '',
+        dayType: r.offDay ? r.offDay.name : 'Working day',
       }));
 
       const schema = [
@@ -155,6 +375,7 @@ const AttendanceManagement = () => {
         { column: 'Phone', type: String, width: 16, value: (r) => r.phone },
         { column: 'Role', type: String, width: 14, value: (r) => r.role },
         { column: 'Date', type: String, width: 14, value: (r) => r.date },
+        { column: 'Day Type', type: String, width: 18, value: (r) => r.dayType },
         { column: 'Status', type: String, width: 14, value: (r) => r.status },
         { column: 'Check In', type: String, width: 20, value: (r) => r.checkIn },
         { column: 'Check Out', type: String, width: 20, value: (r) => r.checkOut },
@@ -162,6 +383,9 @@ const AttendanceManagement = () => {
         { column: 'Break Time', type: String, width: 14, value: (r) => r.breakTime },
         { column: 'Breaks', type: Number, width: 10, value: (r) => r.breaks },
         { column: 'Absent Reason', type: String, width: 30, value: (r) => r.absentReason },
+        { column: 'Request', type: String, width: 12, value: (r) => r.request },
+        { column: 'Request Reason', type: String, width: 30, value: (r) => r.requestReason },
+        { column: 'Reviewed By', type: String, width: 20, value: (r) => r.reviewedBy },
       ];
 
       const tag = filterMode === 'month' ? month.format('YYYY-MM') : date;
@@ -192,6 +416,7 @@ const AttendanceManagement = () => {
     { title: 'Working',        value: summary?.working        ?? 0, icon: Play,   bgColor: 'from-green-500 to-emerald-600', shadow: 'shadow-green-500/20' },
     { title: 'On Break',       value: summary?.on_break       ?? 0, icon: Coffee, bgColor: 'from-amber-500 to-orange-500',  shadow: 'shadow-amber-500/20' },
     { title: 'Checked Out',    value: summary?.checked_out    ?? 0, icon: LogOut, bgColor: 'from-slate-500 to-gray-600',    shadow: 'shadow-gray-500/20'  },
+    { title: 'Approved',       value: summary?.present        ?? 0, icon: BadgeCheck, bgColor: 'from-blue-500 to-indigo-600', shadow: 'shadow-blue-500/20' },
     { title: 'Absent',         value: summary?.absent         ?? 0, icon: CalendarX, bgColor: 'from-fuchsia-500 to-pink-600', shadow: 'shadow-pink-500/20' },
     { title: 'Not Checked In', value: summary?.not_checked_in ?? 0, icon: UserX,  bgColor: 'from-red-500 to-rose-600',      shadow: 'shadow-red-500/20'   },
   ];
@@ -214,11 +439,14 @@ const AttendanceManagement = () => {
               </span>
             </div>
             <p className={`text-sm mt-1 ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
-              {records.length} record{records.length !== 1 ? 's' : ''} · last refreshed {lastRefresh.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              {tab === 'requests'
+                ? `${pendingCount} request${pendingCount !== 1 ? 's' : ''} waiting for review`
+                : `${records.length} record${records.length !== 1 ? 's' : ''} · last refreshed ${lastRefresh.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`}
             </p>
           </div>
 
           {/* â”€â”€ filters â”€â”€ */}
+          {tab === 'attendance' && (
           <ThemeProvider theme={muiTheme}>
             <LocalizationProvider dateAdapter={AdapterDayjs}>
               <div className="flex flex-wrap items-center gap-3">
@@ -276,6 +504,15 @@ const AttendanceManagement = () => {
                 </button>
 
                 <button
+                  onClick={() => setCalendarOpen(true)}
+                  className={`h-10 px-4 inline-flex items-center gap-2 rounded-xl border transition-colors cursor-pointer text-sm font-semibold ${isDarkMode ? 'border-white/10 hover:bg-white/10 text-gray-200' : 'border-gray-200 hover:bg-gray-50 text-gray-700'}`}
+                  title="Holidays & weekly off"
+                >
+                  <CalendarDays className="w-4 h-4" />
+                  Holidays
+                </button>
+
+                <button
                   onClick={handleDownload}
                   disabled={isExporting || !records.length}
                   className={`h-10 px-4 inline-flex items-center gap-2 rounded-xl border transition-colors cursor-pointer disabled:cursor-not-allowed text-sm font-semibold ${isDarkMode ? 'border-white/10 hover:bg-white/10 text-gray-200' : 'border-gray-200 hover:bg-gray-50 text-gray-700'} disabled:opacity-50`}
@@ -288,10 +525,68 @@ const AttendanceManagement = () => {
               </div>
             </LocalizationProvider>
           </ThemeProvider>
+          )}
         </div>
 
-        {/* â”€â”€ summary cards â”€â”€ */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        {/* ── tabs ── */}
+        <div className={`flex gap-1 border-b ${isDarkMode ? 'border-white/10' : 'border-gray-200'}`}>
+          {[
+            { key: 'attendance', label: 'Attendance', icon: Users },
+            { key: 'requests', label: 'Requests', icon: Inbox },
+          ].map((t) => {
+            const active = tab === t.key;
+            return (
+              <button
+                key={t.key}
+                onClick={() => setTab(t.key)}
+                className={`relative -mb-px h-11 px-4 inline-flex items-center gap-2 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+                  active
+                    ? 'border-blue-600 text-blue-600'
+                    : `border-transparent ${isDarkMode ? 'text-gray-400 hover:text-gray-200' : 'text-gray-500 hover:text-gray-800'}`
+                }`}
+              >
+                <t.icon className="w-4 h-4" />
+                {t.label}
+                {t.key === 'requests' && pendingCount > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 inline-flex items-center justify-center rounded-full text-xs font-bold bg-amber-500 text-white">
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <HolidayCalendarDialog open={calendarOpen} onClose={() => setCalendarOpen(false)} isDarkMode={isDarkMode} />
+
+        {tab === 'requests' ? (
+          <RequestsTab isDarkMode={isDarkMode} pendingCount={pendingCount} />
+        ) : (
+        <>
+        {pendingCount > 0 && (
+          <button
+            onClick={() => setTab('requests')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl border text-left transition-colors cursor-pointer ${isDarkMode ? 'border-amber-500/30 bg-amber-500/5 hover:bg-amber-500/10 text-amber-200' : 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800'}`}
+          >
+            <Inbox className="w-5 h-5 flex-shrink-0" />
+            <span className="text-sm flex-1">
+              <span className="font-semibold">{pendingCount} attendance request{pendingCount !== 1 ? 's' : ''}</span> waiting for review
+            </span>
+            <span className="text-sm font-semibold">Review →</span>
+          </button>
+        )}
+
+        {filterMode === 'day' && summary?.off_day && (
+          <div className={`flex items-center gap-3 px-4 py-3 rounded-2xl border ${isDarkMode ? 'border-blue-500/30 bg-blue-500/5 text-blue-200' : 'border-blue-200 bg-blue-50 text-blue-800'}`}>
+            <PartyPopper className="w-5 h-5 flex-shrink-0" />
+            <p className="text-sm">
+              <span className="font-semibold">{summary.off_day.name}</span>
+              {' '}— nobody is marked absent on this day. Anyone who checks in is shown as worked on {summary.off_day.type === 'holiday' ? 'holiday' : 'weekly off'}.
+            </p>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
           {summaryCards.map((card, i) => (
             <motion.div
               key={card.title}
@@ -385,10 +680,20 @@ const AttendanceManagement = () => {
                         </td>
 
                         <td className={tdClass}>
-                          <StatusBadge status={r.currentStatus} />
-                          {r.currentStatus === 'absent' && r.absentReason && (
-                            <p className={`text-xs mt-1 max-w-[180px] truncate ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`} title={r.absentReason}>
-                              {r.absentReason}
+                          <StatusBadge status={displayStatus(r)} />
+                          {r.currentStatus === 'absent' && absentNote(r) && (
+                            <p className={`text-xs mt-1 max-w-[180px] truncate ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`} title={absentNote(r)}>
+                              {absentNote(r)}
+                            </p>
+                          )}
+                          {workedOffDayLabel(r) && (
+                            <p className="text-xs mt-1 max-w-[200px] truncate font-medium text-blue-500" title={workedOffDayLabel(r)}>
+                              {workedOffDayLabel(r)}
+                            </p>
+                          )}
+                          {r.currentStatus !== 'absent' && r.request?.status === 'approved' && (
+                            <p className={`text-xs mt-1 max-w-[180px] truncate ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+                              Approved{r.request.reviewedByName ? ` by ${r.request.reviewedByName}` : ''}
                             </p>
                           )}
                         </td>
@@ -418,6 +723,8 @@ const AttendanceManagement = () => {
             </div>
           )}
         </div>
+        </>
+        )}
 
       </div>
     </DashboardLayout>

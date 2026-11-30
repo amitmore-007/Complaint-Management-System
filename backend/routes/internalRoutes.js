@@ -2,6 +2,7 @@ import crypto from "crypto";
 import express from "express";
 
 import { runDailyReport } from "../controllers/dailyReportController.js";
+import { runAutoAbsent } from "../controllers/attendanceController.js";
 
 const router = express.Router();
 
@@ -23,5 +24,6 @@ const requireCronSecret = (req, res, next) => {
 };
 
 router.post("/daily-report", requireCronSecret, runDailyReport);
+router.post("/auto-absent", requireCronSecret, runAutoAbsent);
 
 export default router;

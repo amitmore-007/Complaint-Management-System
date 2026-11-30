@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { LogIn, LogOut, Coffee, Play, History, ChevronDown, ChevronUp, Clock, CalendarCheck, UserX } from 'lucide-react';
+import { LogIn, LogOut, Coffee, Play, History, ChevronDown, ChevronUp, Clock, CalendarCheck, UserX, Send, Hourglass, BadgeCheck, XCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import useAuthStore from '../../store/authStore';
@@ -10,6 +10,7 @@ import {
   useAttendanceHistory,
   useCheckIn,
   useMarkAbsent,
+  useRequestAttendance,
   useStartBreak,
   useEndBreak,
   useCheckOut,
@@ -73,6 +74,41 @@ const STATUS = {
     historyText: 'text-red-700',
     historyDot: 'bg-red-500',
   },
+  // display-only: an absent day whose request is waiting on an admin
+  pending: {
+    label: 'Pending Approval',
+    dot: 'bg-amber-400',
+    badge: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
+    timerColor: 'text-amber-400',
+    historyBg: 'bg-amber-100',
+    historyText: 'text-amber-700',
+    historyDot: 'bg-amber-500',
+  },
+  present: {
+    label: 'Approved',
+    dot: 'bg-blue-500',
+    badge: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
+    timerColor: 'text-blue-400',
+    historyBg: 'bg-blue-100',
+    historyText: 'text-blue-700',
+    historyDot: 'bg-blue-500',
+  },
+};
+
+const displayStatus = (record) =>
+  record?.currentStatus === 'absent' && record.request?.status === 'pending'
+    ? 'pending'
+    : record?.currentStatus;
+
+// One line explaining an absent day, for the card and the history table.
+const absentNote = (record) => {
+  const req = record.request;
+  if (req?.status === 'pending') return 'Request sent · waiting for admin approval';
+  if (req?.status === 'rejected') {
+    return req.rejectionReason ? `Request rejected: ${req.rejectionReason}` : 'Request rejected by admin';
+  }
+  if (record.absentSource === 'auto') return 'Did not check in during the check-in window';
+  return record.absentReason ? `Reason: ${record.absentReason}` : 'No reason given';
 };
 
 // ── live timer ───────────────────────────────────────────────────────────────
@@ -111,20 +147,44 @@ const MyAttendance = () => {
   const [showHistory, setShowHistory] = useState(false);
   const [showAbsentForm, setShowAbsentForm] = useState(false);
   const [absentReason, setAbsentReason] = useState('');
+  const [showRequestForm, setShowRequestForm] = useState(false);
+  const [requestReason, setRequestReason] = useState('');
 
-  const { data: attendance, isLoading } = useTodayAttendance();
+  const { data: today, isLoading } = useTodayAttendance();
   const { data: history = [], isLoading: histLoading } = useAttendanceHistory(30);
+  const attendance = today?.attendance;
+  const checkInWindow = today?.checkInWindow;
+  // Older servers send no window; treat check-in as open rather than block it.
+  const windowOpen = checkInWindow?.isOpen ?? true;
+  const offDay = checkInWindow?.offDay;
+  const windowLabel = !checkInWindow
+    ? ''
+    : offDay
+    ? `${offDay.name} · check-in optional`
+    : `Check-in ${checkInWindow.opensAt} – ${checkInWindow.closesAt}`;
 
   const checkInMutation    = useCheckIn();
   const markAbsentMutation = useMarkAbsent();
+  const requestMutation    = useRequestAttendance();
   const startBreakMutation = useStartBreak();
   const endBreakMutation   = useEndBreak();
   const checkOutMutation   = useCheckOut();
 
   const isAnyLoading =
     checkInMutation.isPending || markAbsentMutation.isPending ||
-    startBreakMutation.isPending || endBreakMutation.isPending ||
-    checkOutMutation.isPending;
+    requestMutation.isPending || startBreakMutation.isPending ||
+    endBreakMutation.isPending || checkOutMutation.isPending;
+
+  const handleRequest = async () => {
+    try {
+      await requestMutation.mutateAsync(requestReason.trim());
+      toast.success('Request sent to admin');
+      setShowRequestForm(false);
+      setRequestReason('');
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Could not send request');
+    }
+  };
 
   const handle = (mutation, label) => async () => {
     try {
@@ -148,7 +208,11 @@ const MyAttendance = () => {
 
   const status = attendance?.currentStatus;
   const isAbsent = status === 'absent';
-  const cfg = status ? STATUS[status] : null;
+  const isPresent = status === 'present';
+  const requestStatus = attendance?.request?.status;
+  // Check-in is shut and today isn't settled yet: offer the admin request.
+  const canRequest = !windowOpen && (!attendance || (isAbsent && !requestStatus));
+  const cfg = status ? STATUS[displayStatus(attendance)] : null;
   const breakCount = attendance ? attendance.sessions.filter((s) => s.type === 'break').length : 0;
 
   const surface = isDarkMode ? 'bg-[#111] border-white/10' : 'bg-white border-gray-200';
@@ -168,6 +232,7 @@ const MyAttendance = () => {
           </h1>
           <p className={`text-sm mt-0.5 ${isDarkMode ? 'text-gray-500' : 'text-gray-500'}`}>
             {new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+            {windowLabel && ` · ${windowLabel}`}
           </p>
         </div>
 
@@ -214,16 +279,40 @@ const MyAttendance = () => {
               </div>
             ) : isAbsent ? (
               <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-red-500/10 flex items-center justify-center flex-shrink-0">
-                  <UserX className="w-5 h-5 text-red-500" />
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${requestStatus === 'pending' ? 'bg-amber-500/10' : 'bg-red-500/10'}`}>
+                  {requestStatus === 'pending'
+                    ? <Hourglass className="w-5 h-5 text-amber-500" />
+                    : requestStatus === 'rejected'
+                    ? <XCircle className="w-5 h-5 text-red-500" />
+                    : <UserX className="w-5 h-5 text-red-500" />}
                 </div>
                 <div className="min-w-0">
                   <p className={`text-sm font-semibold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
                     You are marked absent today
                   </p>
-                  <p className={`text-xs mt-0.5 break-words ${isDarkMode ? 'text-gray-500' : 'text-gray-500'}`}>
-                    {attendance.absentReason ? `Reason: ${attendance.absentReason}` : 'No reason given'}
-                    {attendance.markedAbsentAt && ` · at ${fmtTime(attendance.markedAbsentAt)}`}
+                  <p className={`text-xs mt-0.5 break-words ${requestStatus === 'rejected' ? 'text-red-500' : 'text-gray-500'}`}>
+                    {absentNote(attendance)}
+                  </p>
+                  {attendance.request?.reason && (
+                    <p className="text-xs mt-0.5 break-words text-gray-500">
+                      Your note: {attendance.request.reason}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : isPresent ? (
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-500/10 flex items-center justify-center flex-shrink-0">
+                  <BadgeCheck className="w-5 h-5 text-blue-500" />
+                </div>
+                <div className="min-w-0">
+                  <p className={`text-sm font-semibold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                    Request approved
+                  </p>
+                  <p className="text-xs mt-0.5 text-gray-500">
+                    {attendance.request?.reviewedByName ? `Approved by ${attendance.request.reviewedByName}` : 'Approved by admin'}
+                    {attendance.request?.reviewedAt && ` · at ${fmtTime(attendance.request.reviewedAt)}`}
+                    . Check in to track your hours.
                   </p>
                 </div>
               </div>
@@ -279,18 +368,45 @@ const MyAttendance = () => {
 
           {/* action buttons */}
           <div className={`px-5 pb-5 space-y-3`}>
-            {!attendance && !isLoading && !showAbsentForm && (
+            {offDay && !isLoading && (
+              <p className={`text-xs px-3 py-2 rounded-lg border ${isDarkMode ? 'border-blue-500/20 bg-blue-500/5 text-blue-300' : 'border-blue-200 bg-blue-50 text-blue-700'}`}>
+                {attendance && status !== 'absent'
+                  ? `Today is ${offDay.type === 'holiday' ? `a holiday (${offDay.name})` : 'your weekly off'} — you're marked as worked on ${offDay.type === 'holiday' ? 'holiday' : 'weekly off'}.`
+                  : `Today is ${offDay.type === 'holiday' ? `a holiday (${offDay.name})` : 'your weekly off'}. You won't be marked absent. If you're working, check in any time.`}
+              </p>
+            )}
+
+            {canRequest && !isLoading && !showRequestForm && (
+              <p className={`text-xs px-3 py-2 rounded-lg border ${isDarkMode ? 'border-amber-500/20 bg-amber-500/5 text-amber-300' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
+                {checkInWindow?.phase === 'before'
+                  ? `Check-in opens at ${checkInWindow.opensAt}. Starting earlier (e.g. night shift)? Send a request to admin.`
+                  : `Check-in closed at ${checkInWindow?.closesAt}. Send a request to admin to be marked present.`}
+              </p>
+            )}
+
+            {!attendance && !isLoading && !showAbsentForm && !showRequestForm && (
               <div className="grid grid-cols-2 gap-3">
-                <button
-                  onClick={handle(checkInMutation, 'Check-in')}
-                  disabled={isAnyLoading}
-                  className="py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  {isAnyLoading
-                    ? <div className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                    : <LogIn className="w-4 h-4" />}
-                  Check In
-                </button>
+                {windowOpen ? (
+                  <button
+                    onClick={handle(checkInMutation, 'Check-in')}
+                    disabled={isAnyLoading}
+                    className="py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {isAnyLoading
+                      ? <div className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                      : <LogIn className="w-4 h-4" />}
+                    Check In
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setShowRequestForm(true)}
+                    disabled={isAnyLoading}
+                    className="py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    <Send className="w-4 h-4" />
+                    Request Attendance
+                  </button>
+                )}
                 <button
                   onClick={() => setShowAbsentForm(true)}
                   disabled={isAnyLoading}
@@ -347,7 +463,7 @@ const MyAttendance = () => {
               </div>
             )}
 
-            {isAbsent && (
+            {isAbsent && windowOpen && (
               <button
                 onClick={handle(checkInMutation, 'Check-in')}
                 disabled={isAnyLoading}
@@ -357,6 +473,71 @@ const MyAttendance = () => {
                   ? <div className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
                   : <LogIn className="w-4 h-4" />}
                 Came in after all? Check In
+              </button>
+            )}
+
+            {isAbsent && canRequest && !showRequestForm && (
+              <button
+                onClick={() => setShowRequestForm(true)}
+                disabled={isAnyLoading}
+                className="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <Send className="w-4 h-4" />
+                Request Attendance
+              </button>
+            )}
+
+            {canRequest && showRequestForm && (
+              <div className="space-y-3">
+                <textarea
+                  value={requestReason}
+                  onChange={(e) => setRequestReason(e.target.value)}
+                  maxLength={300}
+                  rows={2}
+                  autoFocus
+                  placeholder="Reason for admin, e.g. night shift at store #12"
+                  className={`w-full px-3 py-2 rounded-lg border text-sm resize-none focus:outline-none focus:ring-2 focus:ring-amber-500/40 ${
+                    isDarkMode
+                      ? 'bg-white/5 border-white/10 text-white placeholder-gray-600'
+                      : 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
+                  }`}
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    onClick={() => { setShowRequestForm(false); setRequestReason(''); }}
+                    disabled={isAnyLoading}
+                    className={`py-2.5 rounded-lg text-sm font-semibold border transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                      isDarkMode
+                        ? 'border-white/10 text-gray-300 hover:bg-white/5'
+                        : 'border-gray-200 text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleRequest}
+                    disabled={isAnyLoading}
+                    className="py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {requestMutation.isPending
+                      ? <div className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                      : <Send className="w-4 h-4" />}
+                    Send Request
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isPresent && (
+              <button
+                onClick={handle(checkInMutation, 'Check-in')}
+                disabled={isAnyLoading}
+                className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {isAnyLoading
+                  ? <div className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                  : <LogIn className="w-4 h-4" />}
+                Check In
               </button>
             )}
 
@@ -476,14 +657,19 @@ const MyAttendance = () => {
                       </thead>
                       <tbody>
                         {history.map((r) => {
-                          const s = STATUS[r.currentStatus] || STATUS.checked_out;
+                          const s = STATUS[displayStatus(r)] || STATUS.checked_out;
+                          const note = r.currentStatus === 'absent'
+                            ? absentNote(r)
+                            : r.offDay
+                            ? r.offDay.type === 'holiday' ? `Worked on holiday · ${r.offDay.name}` : 'Worked on weekly off'
+                            : null;
                           return (
                             <tr key={r._id} className={`border-t transition-colors ${isDarkMode ? 'border-white/10 hover:bg-white/5' : 'border-gray-100 hover:bg-gray-50/60'}`}>
                               <td className={`px-4 py-3 font-medium text-xs ${isDarkMode ? 'text-gray-300' : 'text-gray-700'}`}>
                                 {fmtDate(r.date)}
-                                {r.currentStatus === 'absent' && r.absentReason && (
-                                  <p className={`font-normal mt-0.5 max-w-[320px] truncate ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`} title={r.absentReason}>
-                                    {r.absentReason}
+                                {note && (
+                                  <p className={`font-normal mt-0.5 max-w-[320px] truncate ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`} title={note}>
+                                    {note}
                                   </p>
                                 )}
                               </td>

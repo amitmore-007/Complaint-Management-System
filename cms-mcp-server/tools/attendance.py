@@ -8,7 +8,11 @@ from utils.auth import get_auth
 def register(mcp):
     @mcp.tool(name="attendance_check_in")
     def attendance_check_in() -> Dict:
-        """check in for the current day (any role). returns the day's attendance record."""
+        """
+        check in for the current day (any role). returns the day's attendance record.
+        the first check-in of the day only works inside the IST check-in window
+        (default 10 AM - 12 PM); outside it the user must raise a request in the app.
+        """
         return attendance.check_in(get_auth())
 
     @mcp.tool(name="attendance_start_break")
@@ -32,8 +36,10 @@ def register(mcp):
         get the current user's attendance record for today, if any.
 
         returns: { userId, userRole, userName, date, checkInTime, checkOutTime,
-            currentStatus: "working"|"on_break"|"checked_out", sessions: [...],
-            totalWorkSeconds, totalBreakSeconds } or {} if not checked in today.
+            currentStatus: "working"|"on_break"|"checked_out"|"absent"|"present",
+            absentSource: "self"|"auto"|null,
+            request: { status: "pending"|"approved"|"rejected", reason, rejectionReason, ... } | null,
+            sessions: [...], totalWorkSeconds, totalBreakSeconds } or {} if not checked in today.
         """
         return attendance.get_today(get_auth())
 
@@ -55,7 +61,8 @@ def register(mcp):
         args:
             date (str, optional): "YYYY-MM-DD", defaults to today.
 
-        returns: { working, on_break, checked_out, total_checked_in, not_checked_in, total_active }
+        returns: { working, on_break, checked_out, present, absent, pending_requests,
+            total_checked_in, not_checked_in, total_active }
         """
         return attendance.get_summary({"date": date}, get_auth())
 
