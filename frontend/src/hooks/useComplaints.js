@@ -344,6 +344,8 @@ export const useReassignComplaint = () => {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: complaintKeys.lists() });
+      // Active-assignment counts gate technician deletion.
+      queryClient.invalidateQueries({ queryKey: adminKeys.techniciansRoot() });
       queryClient.invalidateQueries({ queryKey: complaintKeys.technician() });
       queryClient.invalidateQueries({
         queryKey: dashboardKeys.technicianAssignments(),

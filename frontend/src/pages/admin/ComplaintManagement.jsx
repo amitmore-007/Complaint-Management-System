@@ -32,6 +32,7 @@ import {
   Trash2,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import { useSearchParams } from "react-router-dom";
 import { useTheme } from "../../context/ThemeContext";
 import DashboardLayout from "../../components/layout/DashboardLayout";
 import StoreDropdown from "../../components/common/StoreDropdown";
@@ -54,10 +55,18 @@ import StoreApprovalPanel from "./components/StoreApprovalPanel";
 
 const ComplaintManagement = () => {
   const { isDarkMode } = useTheme();
+  // Manage Technicians links here with ?technician=<id>&status=unresolved so
+  // an admin can find the work blocking a technician's removal.
+  const [searchParams] = useSearchParams();
   const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState(
+    () => searchParams.get("status") || "all",
+  );
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [locationFilter, setLocationFilter] = useState("all");
+  const [technicianFilter, setTechnicianFilter] = useState(
+    () => searchParams.get("technician") || "all",
+  );
   const [monthFilter, setMonthFilter] = useState("");
   const [selectedComplaintId, setSelectedComplaintId] = useState(null);
   const [selectedAssignComplaint, setSelectedAssignComplaint] = useState(null);
@@ -86,6 +95,7 @@ const ComplaintManagement = () => {
     status: statusFilter,
     priority: priorityFilter,
     store: locationFilter,
+    technicianId: technicianFilter === "all" ? undefined : technicianFilter,
     search: debouncedSearch,
     month: monthFilter,
   };
@@ -192,6 +202,7 @@ const ComplaintManagement = () => {
     statusFilter,
     priorityFilter,
     locationFilter,
+    technicianFilter,
     monthFilter,
     itemsPerPage,
   ]);
@@ -527,7 +538,7 @@ const ComplaintManagement = () => {
               : "bg-white border-gray-200"
           }`}
         >
-          <div className="grid grid-cols-1 md:grid-cols-6 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-7 gap-4">
             {/* Search */}
             <div className="md:col-span-2">
               <div className="relative">
@@ -606,6 +617,29 @@ const ComplaintManagement = () => {
               />
             </div>
 
+            {/* Technician Filter */}
+            <div>
+              <div className="relative">
+                <select
+                  value={technicianFilter}
+                  onChange={(e) => setTechnicianFilter(e.target.value)}
+                  className={`w-full pl-4 pr-10 py-2 border rounded-lg appearance-none cursor-pointer transition-all duration-200 text-sm ${
+                    isDarkMode
+                      ? "bg-[#1a1a1a] border-white/10 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      : "bg-white border-gray-300 text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  }`}
+                >
+                  <option value="all">All Technicians</option>
+                  {technicians.map((tech) => (
+                    <option key={tech._id} value={tech._id}>
+                      {tech.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400 pointer-events-none" />
+              </div>
+            </div>
+
             {/* Month Filter */}
             <div>
               <ThemeProvider theme={muiTheme}>
@@ -653,7 +687,8 @@ const ComplaintManagement = () => {
                   ? `No complaints for ${locationFilter}`
                   : searchTerm ||
                       statusFilter !== "all" ||
-                      priorityFilter !== "all"
+                      priorityFilter !== "all" ||
+                      technicianFilter !== "all"
                     ? "No complaints match your filters"
                     : "No complaints yet"}
               </p>

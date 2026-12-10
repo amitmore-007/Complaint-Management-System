@@ -79,6 +79,7 @@ const buildListFilter = async ({
   priority,
   storeId,
   store,
+  technicianId,
   search,
   month,
 }) => {
@@ -99,6 +100,11 @@ const buildListFilter = async ({
   }
 
   if (priority && priority !== "all") filter.priority = priority;
+
+  // Invalid ids are ignored, like a malformed month, rather than throwing.
+  if (technicianId && isValidId(technicianId)) {
+    filter.assignedTechnician = technicianId;
+  }
 
   // Accepts a store id directly, or a store name (the old location filter).
   const storeFilter = storeId || store;

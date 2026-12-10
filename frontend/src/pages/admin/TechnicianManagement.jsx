@@ -1,5 +1,6 @@
 ﻿import React, { useState } from "react";
 import { motion } from "framer-motion";
+import { Link } from "react-router-dom";
 import {
   Wrench,
   Search,
@@ -367,14 +368,29 @@ const TechnicianManagement = () => {
                               <Phone className="h-4 w-4" />
                               <span>{technician.phoneNumber}</span>
                             </span>
-                            <span
-                              className={`flex items-center space-x-1 ${
-                                isDarkMode ? "text-gray-400" : "text-gray-600"
-                              }`}
-                            >
-                              <Activity className="h-4 w-4" />
-                              <span>{technician.activeAssignments} active</span>
-                            </span>
+                            {technician.activeAssignments > 0 ? (
+                              <Link
+                                to={`/admin/complaints?technician=${technician._id}&status=unresolved`}
+                                title="View the open complaints assigned to this technician"
+                                className={`flex items-center space-x-1 font-medium underline underline-offset-2 ${
+                                  isDarkMode
+                                    ? "text-orange-400 hover:text-orange-300"
+                                    : "text-orange-600 hover:text-orange-700"
+                                }`}
+                              >
+                                <Activity className="h-4 w-4" />
+                                <span>{technician.activeAssignments} active</span>
+                              </Link>
+                            ) : (
+                              <span
+                                className={`flex items-center space-x-1 ${
+                                  isDarkMode ? "text-gray-400" : "text-gray-600"
+                                }`}
+                              >
+                                <Activity className="h-4 w-4" />
+                                <span>{technician.activeAssignments} active</span>
+                              </span>
+                            )}
                             <span
                               className={`flex items-center space-x-1 ${
                                 isDarkMode ? "text-gray-400" : "text-gray-600"
@@ -472,7 +488,7 @@ const TechnicianManagement = () => {
                           className="px-3 py-2 bg-red-100 text-red-800 hover:bg-red-200 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50 rounded-lg text-xs sm:text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                           title={
                             technician.activeAssignments > 0
-                              ? "Cannot delete technician with active assignments"
+                              ? "Cannot delete technician with active assignments. Click \"active\" to view and reassign them."
                               : ""
                           }
                         >
