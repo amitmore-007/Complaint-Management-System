@@ -67,6 +67,37 @@ export const reviewRequest = async (req, res) => {
   }
 };
 
+// GET /api/attendance/overtime?status=&from=&to=  (admin)
+export const listOvertime = async (req, res) => {
+  try {
+    const records = await attendanceService.listOvertime(req.query);
+    res.status(200).json({
+      success: true,
+      records,
+      thresholdSeconds: attendanceService.overtimeThresholdSeconds(),
+    });
+  } catch (error) {
+    console.error("List overtime error:", error);
+    respondWithError(res, error, "Internal server error");
+  }
+};
+
+// PATCH /api/attendance/overtime/:id  { action: approve|reject, reason? }  (admin)
+export const reviewOvertime = async (req, res) => {
+  try {
+    const attendance = await attendanceService.reviewOvertime({
+      recordId: req.params.id,
+      action: req.body?.action,
+      rejectionReason: req.body?.reason,
+      reviewer: req.user,
+    });
+    res.status(200).json({ success: true, attendance });
+  } catch (error) {
+    console.error("Review overtime error:", error);
+    respondWithError(res, error, "Internal server error");
+  }
+};
+
 // POST /api/attendance/break/start
 export const startBreak = async (req, res) => {
   try {

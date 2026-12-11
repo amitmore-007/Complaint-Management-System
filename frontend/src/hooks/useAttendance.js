@@ -7,6 +7,7 @@ export const attendanceKeys = {
   summary: (date) => ['attendance', 'summary', date],
   all: (params = {}) => ['attendance', 'all', params],
   requests: (params = {}) => ['attendance', 'requests', params],
+  overtime: (params = {}) => ['attendance', 'overtime', params],
   calendar: () => ['attendance', 'calendar'],
 };
 
@@ -34,6 +35,15 @@ export const useAttendanceRequests = (params = {}, options = {}) => {
   return useQuery({
     queryKey: attendanceKeys.requests(params),
     queryFn: () => attendanceService.listRequests(params),
+    staleTime: 0,
+    ...options,
+  });
+};
+
+export const useOvertimeRequests = (params = {}, options = {}) => {
+  return useQuery({
+    queryKey: attendanceKeys.overtime(params),
+    queryFn: () => attendanceService.listOvertime(params),
     staleTime: 0,
     ...options,
   });
@@ -76,7 +86,10 @@ const useMutateAttendance = (mutationFn) => {
       queryClient.invalidateQueries({ queryKey: ['attendance', 'all'] });
       queryClient.invalidateQueries({ queryKey: ['attendance', 'summary'] });
       queryClient.invalidateQueries({ queryKey: ['attendance', 'requests'] });
+      queryClient.invalidateQueries({ queryKey: ['attendance', 'overtime'] });
       queryClient.invalidateQueries({ queryKey: ['attendance', 'calendar'] });
+      // Counted hours feed the productivity report.
+      queryClient.invalidateQueries({ queryKey: ['stats', 'technicians', 'productivity'] });
     },
   });
 };
@@ -85,6 +98,7 @@ export const useCheckIn = () => useMutateAttendance(attendanceService.checkIn);
 export const useMarkAbsent = () => useMutateAttendance(attendanceService.markAbsent);
 export const useRequestAttendance = () => useMutateAttendance(attendanceService.requestAttendance);
 export const useReviewRequest = () => useMutateAttendance(attendanceService.reviewRequest);
+export const useReviewOvertime = () => useMutateAttendance(attendanceService.reviewOvertime);
 export const useSaveCalendar = () => useMutateAttendance(attendanceService.saveCalendar);
 export const useStartBreak =() => useMutateAttendance(attendanceService.startBreak);
 export const useEndBreak = () => useMutateAttendance(attendanceService.endBreak);

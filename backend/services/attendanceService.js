@@ -87,10 +87,61 @@ const closeOpenSession = (record, now, onlyType = null) => {
   }
 };
 
+/**
+ * Daily work limit. Anything above it at check-out needs an admin's approval
+ * before it counts. Read per call, like the check-in window.
+ */
+const overtimeThresholdSeconds = () => {
+  const hours = parseFloat(process.env.ATTENDANCE_OVERTIME_HOURS);
+  return Math.round(
+    (Number.isFinite(hours) && hours > 0 && hours <= 24 ? hours : 8) * 3600,
+  );
+};
+
+/**
+ * Work time that counts for the day: capped at the limit, unless an admin
+ * approved the overtime — and then only up to the total they reviewed.
+ */
+const countedWorkSeconds = (record) => {
+  const total = record.totalWorkSeconds || 0;
+  const overtime = record.overtime;
+  if (overtime?.status === "approved") return Math.min(total, overtime.workSeconds);
+  return Math.min(total, overtime?.thresholdSeconds ?? overtimeThresholdSeconds());
+};
+
+/** Raise (or re-raise) an overtime review when a check-out passes the limit. */
+const flagOvertime = (record, now) => {
+  const thresholdSeconds = overtimeThresholdSeconds();
+  const workSeconds = record.totalWorkSeconds || 0;
+  if (workSeconds <= thresholdSeconds) return;
+  // Already raised for exactly this total; nothing new for an admin to see.
+  if (record.overtime?.workSeconds === workSeconds) return;
+
+  record.overtime = {
+    status: "pending",
+    workSeconds,
+    thresholdSeconds,
+    requestedAt: now,
+    reviewedBy: null,
+    reviewedByName: null,
+    reviewedAt: null,
+    rejectionReason: null,
+  };
+};
+
+/** Plain records for the read APIs: off-day info plus the counted hours. */
+const annotate = async (records) =>
+  (await calendarService.annotate(records)).map((r) => ({
+    ...r,
+    countedWorkSeconds: countedWorkSeconds(r),
+  }));
+
 export const attendanceService = {
   todayDate,
   checkInWindow,
   todayWindow,
+  overtimeThresholdSeconds,
+  countedWorkSeconds,
 
   /**
    * The first check-in of the day must fall inside the window. Once the day
@@ -341,9 +392,58 @@ export const attendanceService = {
     record.currentSessionStart = null;
     record.checkOutTime = now;
     record.markModified("sessions");
+    flagOvertime(record, now);
 
     await attendanceData.save(record);
     return record;
+  },
+
+  listOvertime: async ({ status, from, to }) =>
+    annotate(
+      await attendanceData.listOvertime({
+        status: ["pending", "approved", "rejected"].includes(status) ? status : undefined,
+        from,
+        to,
+      }),
+    ),
+
+  /**
+   * Approve: the reviewed total counts. Reject: only the limit counts, with
+   * the reason shown to the user. Admins can't review their own overtime.
+   * The write is conditional on the total the admin saw, so a check-out that
+   * lands meanwhile (and re-raises the review) is never approved unseen.
+   */
+  reviewOvertime: async ({ recordId, action, rejectionReason, reviewer }) => {
+    if (!["approve", "reject"].includes(action)) {
+      throw createHttpError(400, "action must be approve or reject");
+    }
+
+    const record = await attendanceData.findById(recordId).catch(() => null);
+    if (!record?.overtime) throw createHttpError(404, "Overtime request not found.");
+    if (record.overtime.status !== "pending") {
+      throw createHttpError(409, "This overtime has already been reviewed.");
+    }
+    if (record.userId === String(reviewer.id)) {
+      throw createHttpError(403, "Another admin must review your own overtime.");
+    }
+
+    const updated = await attendanceData.reviewOvertime({
+      id: record._id,
+      workSeconds: record.overtime.workSeconds,
+      set: {
+        "overtime.status": action === "approve" ? "approved" : "rejected",
+        "overtime.reviewedBy": String(reviewer.id),
+        "overtime.reviewedByName": reviewer.name ?? null,
+        "overtime.reviewedAt": new Date(),
+        "overtime.rejectionReason":
+          action === "reject" ? trimmed(rejectionReason, 300) : null,
+      },
+    });
+    if (!updated) {
+      throw createHttpError(409, "This overtime changed meanwhile. Refresh and review again.");
+    }
+
+    return (await annotate([updated]))[0];
   },
 
   /** Today's record, falling back to any still-open night-shift session. */
@@ -351,11 +451,11 @@ export const attendanceService = {
     const record =
       (await attendanceData.findByUserAndDate({ userId, date: todayDate() })) ||
       (await attendanceData.findActive(userId));
-    return record ? (await calendarService.annotate([record]))[0] : null;
+    return record ? (await annotate([record]))[0] : null;
   },
 
   getHistory: async ({ userId, limit }) =>
-    calendarService.annotate(
+    annotate(
       await attendanceData.listForUser({
         userId,
         limit: Math.min(parseInt(limit, 10) || 30, 90),
@@ -408,7 +508,7 @@ export const attendanceService = {
     if (userRole) filter.userRole = userRole;
     if (userId) filter.userId = userId;
 
-    return calendarService.annotate(await attendanceData.list(filter));
+    return annotate(await attendanceData.list(filter));
   },
 
   getCalendar: () => calendarService.getCalendar(),

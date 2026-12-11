@@ -106,6 +106,8 @@ export const endpoints = {
     request: '/attendance/request',
     requests: '/attendance/requests',
     reviewRequest: (id) => `/attendance/requests/${id}`,
+    overtime: '/attendance/overtime',
+    reviewOvertime: (id) => `/attendance/overtime/${id}`,
     calendar: '/attendance/calendar',
     breakStart: '/attendance/break/start',
     breakEnd: '/attendance/break/end',
@@ -143,5 +145,6 @@ export const endpoints = {
     complaintsAgingDrilldown: "/stats/complaints/aging/drilldown",
     techniciansAssignedVsResolved: "/stats/technicians/assigned-vs-resolved",
     techniciansDrilldown: "/stats/technicians/drilldown",
+    techniciansProductivity: "/stats/technicians/productivity",
   },
 };

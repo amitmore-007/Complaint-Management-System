@@ -1,6 +1,6 @@
 ﻿import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Users, Clock, Coffee, LogIn, LogOut, UserX, CalendarX, Play, RefreshCw, Download, Loader2, BadgeCheck, Check, X, Inbox, CalendarDays, PartyPopper } from 'lucide-react';
+import { Users, Clock, Coffee, LogIn, LogOut, UserX, CalendarX, Play, RefreshCw, Download, Loader2, BadgeCheck, Check, X, Inbox, CalendarDays, PartyPopper, Timer } from 'lucide-react';
 import dayjs from 'dayjs';
 import writeXlsxFile from 'write-excel-file/browser';
 import toast from 'react-hot-toast';
@@ -11,7 +11,7 @@ import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import { useTheme } from '../../context/ThemeContext';
-import { useAllAttendance, useAttendanceSummary, useAttendanceRequests, useReviewRequest } from '../../hooks/useAttendance';
+import { useAllAttendance, useAttendanceSummary, useAttendanceRequests, useReviewRequest, useOvertimeRequests, useReviewOvertime } from '../../hooks/useAttendance';
 import useAuthStore from '../../store/authStore';
 import HolidayCalendarDialog from './components/HolidayCalendarDialog';
 
@@ -232,6 +232,198 @@ const RequestRow = ({ r, isDarkMode, isOwn, review, busy }) => {
   );
 };
 
+// ── overtime ─────────────────────────────────────────────────────────────────
+
+const overtimeExtra = (ot) => Math.max(0, (ot?.workSeconds ?? 0) - (ot?.thresholdSeconds ?? 0));
+
+// Short note for the Work column; null when the day has no overtime.
+const overtimeNote = (r) => {
+  const ot = r.overtime;
+  if (!ot) return null;
+  const extra = toShort(overtimeExtra(ot));
+  if (ot.status === 'pending') return { tone: 'amber', text: `+${extra} overtime · pending` };
+  if (ot.status === 'approved') return { tone: 'green', text: `+${extra} overtime · approved` };
+  return { tone: 'red', text: `+${extra} overtime · rejected` };
+};
+
+const NOTE_TONE = {
+  amber: 'text-amber-600',
+  green: 'text-green-600',
+  red: 'text-red-500',
+};
+
+const OvertimeRow = ({ r, isDarkMode, isOwn, review, busy }) => {
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState('');
+  const roleCfg = ROLE_CFG[r.userRole] || defaultRole;
+  const ot = r.overtime;
+
+  const submit = async (action) => {
+    try {
+      await review.mutateAsync({ id: r._id, action, reason: action === 'reject' ? reason.trim() : undefined });
+      toast.success(action === 'approve' ? 'Overtime approved' : 'Overtime rejected');
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Could not update overtime');
+    }
+  };
+
+  const btn = 'h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-lg text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+
+  return (
+    <div className={`px-4 py-3.5 border-t first:border-t-0 ${isDarkMode ? 'border-white/10' : 'border-gray-100'}`}>
+      <div className="flex flex-col md:flex-row md:items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className={`w-9 h-9 rounded-xl ${roleCfg.avatar} flex items-center justify-center flex-shrink-0`}>
+            <span className="text-white text-xs font-bold">{initials(r.userName)}</span>
+          </div>
+          <div className="min-w-0">
+            <p className={`text-sm font-semibold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+              {r.userName}
+              <span className={`ml-2 align-middle inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold ${roleCfg.bg}`}>{roleCfg.label}</span>
+            </p>
+            <p className={`text-xs mt-0.5 ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+              {dayjs(r.date).format('ddd, D MMM')} · in {fmtTime(r.checkInTime)} · out {fmtTime(r.checkOutTime)}
+            </p>
+            <p className={`text-xs mt-1 ${isDarkMode ? 'text-gray-300' : 'text-gray-600'}`}>
+              Worked <span className="font-semibold font-mono">{toShort(ot.workSeconds)}</span>
+              {' '}· limit {toShort(ot.thresholdSeconds)}
+              {' '}· <span className="font-semibold text-amber-600">+{toShort(overtimeExtra(ot))} extra</span>
+            </p>
+          </div>
+        </div>
+
+        {ot.status !== 'pending' ? (
+          <div className="flex-shrink-0 md:text-right">
+            <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${
+              ot.status === 'approved' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
+            }`}>
+              {ot.status === 'approved' ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
+              {ot.status === 'approved' ? 'Approved' : 'Rejected'}
+            </span>
+            <p className={`text-xs mt-1 ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+              {ot.reviewedByName ? `by ${ot.reviewedByName}` : ''}
+              {ot.reviewedAt && ` · ${dayjs(ot.reviewedAt).format('D MMM, h:mm A')}`}
+            </p>
+            {ot.status === 'rejected' && ot.rejectionReason && (
+              <p className={`text-xs mt-0.5 max-w-[260px] break-words ${isDarkMode ? 'text-red-300' : 'text-red-600'}`}>
+                {ot.rejectionReason}
+              </p>
+            )}
+          </div>
+        ) : isOwn ? (
+          <p className={`text-xs ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>Your overtime — another admin must review it</p>
+        ) : !rejecting ? (
+          <div className="flex gap-2 flex-shrink-0">
+            <button onClick={() => submit('approve')} disabled={busy} className={`${btn} bg-green-600 hover:bg-green-700 text-white`}>
+              <Check className="w-4 h-4" />Approve
+            </button>
+            <button
+              onClick={() => setRejecting(true)}
+              disabled={busy}
+              className={`${btn} border ${isDarkMode ? 'border-red-500/30 text-red-400 hover:bg-red-500/10' : 'border-red-200 text-red-600 hover:bg-red-50'}`}
+            >
+              <X className="w-4 h-4" />Reject
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {rejecting && (
+        <div className="mt-3 flex flex-col sm:flex-row gap-2">
+          <input
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            maxLength={300}
+            autoFocus
+            placeholder="Reason (optional) — shown to the employee"
+            className={`flex-1 h-9 px-3 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-red-500/40 ${
+              isDarkMode ? 'bg-white/5 border-white/10 text-white placeholder-gray-600' : 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
+            }`}
+          />
+          <div className="flex gap-2">
+            <button
+              onClick={() => { setRejecting(false); setReason(''); }}
+              disabled={busy}
+              className={`${btn} border ${isDarkMode ? 'border-white/10 text-gray-300 hover:bg-white/5' : 'border-gray-200 text-gray-700 hover:bg-gray-50'}`}
+            >
+              Cancel
+            </button>
+            <button onClick={() => submit('reject')} disabled={busy} className={`${btn} bg-red-600 hover:bg-red-700 text-white`}>
+              Confirm Reject
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const OvertimeTab = ({ isDarkMode, pendingCount }) => {
+  const { user } = useAuthStore();
+  const [status, setStatus] = useState('pending');
+  const params = status ? { status } : {};
+  const { data: records = [], isLoading } = useOvertimeRequests(params, { refetchInterval: 60_000 });
+  const review = useReviewOvertime();
+  const myId = String(user?.id ?? user?._id ?? '');
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {REQUEST_FILTERS.map((f) => {
+          const active = status === f.key;
+          return (
+            <button
+              key={f.key || 'all'}
+              onClick={() => setStatus(f.key)}
+              className={`h-9 px-4 inline-flex items-center gap-2 rounded-full text-sm font-semibold border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : isDarkMode
+                  ? 'border-white/10 text-gray-300 hover:bg-white/5'
+                  : 'border-gray-200 text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              {f.label}
+              {f.key === 'pending' && pendingCount > 0 && (
+                <span className={`px-1.5 rounded-full text-xs font-bold ${active ? 'bg-white/25' : 'bg-amber-500 text-white'}`}>{pendingCount}</span>
+              )}
+            </button>
+          );
+        })}
+        <p className={`text-xs ml-auto hidden sm:block ${isDarkMode ? 'text-gray-500' : 'text-gray-500'}`}>
+          Until approved, only the daily limit counts · approve to count the full time
+        </p>
+      </div>
+
+      <div className={`rounded-2xl border overflow-hidden shadow-sm ${isDarkMode ? 'bg-[#111] border-white/10' : 'bg-white border-gray-200'}`}>
+        {isLoading ? (
+          <div className="flex justify-center py-16">
+            <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
+          </div>
+        ) : records.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-16 gap-2">
+            <Timer className={`w-8 h-8 ${isDarkMode ? 'text-gray-600' : 'text-gray-300'}`} />
+            <p className={`text-sm ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+              {status === 'pending' ? 'No overtime waiting. All caught up.' : 'No overtime here yet.'}
+            </p>
+          </div>
+        ) : (
+          records.map((r) => (
+            <OvertimeRow
+              key={r._id}
+              r={r}
+              isDarkMode={isDarkMode}
+              isOwn={r.userId === myId}
+              review={review}
+              busy={review.isPending}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  );
+};
+
 const REQUEST_FILTERS = [
   { key: 'pending', label: 'Pending' },
   { key: 'approved', label: 'Approved' },
@@ -314,10 +506,12 @@ const AttendanceManagement = () => {
   const [lastRefresh, setLastRefresh] = useState(new Date());
   const [isExporting, setIsExporting] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const [tab, setTab] = useState('attendance'); // 'attendance' | 'requests'
-  // Same query the Requests tab uses, so the badge and the list share a cache.
+  const [tab, setTab] = useState('attendance'); // 'attendance' | 'requests' | 'overtime'
+  // Same queries the Requests/Overtime tabs use, so badges and lists share a cache.
   const { data: pendingRequests = [] } = useAttendanceRequests({ status: 'pending' }, { refetchInterval: 60_000 });
   const pendingCount = pendingRequests.length;
+  const { data: pendingOvertime = [] } = useOvertimeRequests({ status: 'pending' }, { refetchInterval: 60_000 });
+  const pendingOvertimeCount = pendingOvertime.length;
 
   const muiTheme = useMemo(
     () => createTheme({ palette: { mode: isDarkMode ? 'dark' : 'light' } }),
@@ -361,6 +555,9 @@ const AttendanceManagement = () => {
         checkIn: r.checkInTime ? new Date(r.checkInTime).toLocaleString('en-IN') : '',
         checkOut: r.checkOutTime ? new Date(r.checkOutTime).toLocaleString('en-IN') : '',
         workTime: toShort(r.totalWorkSeconds),
+        countedTime: toShort(r.countedWorkSeconds ?? r.totalWorkSeconds),
+        overtime: r.overtime ? `+${toShort(overtimeExtra(r.overtime))} ${r.overtime.status}` : '',
+        overtimeReviewedBy: r.overtime?.reviewedByName || '',
         breakTime: toShort(r.totalBreakSeconds),
         breaks: r.sessions?.filter((s) => s.type === 'break').length ?? 0,
         absentReason: r.currentStatus === 'absent' ? absentNote(r) : '',
@@ -380,6 +577,9 @@ const AttendanceManagement = () => {
         { column: 'Check In', type: String, width: 20, value: (r) => r.checkIn },
         { column: 'Check Out', type: String, width: 20, value: (r) => r.checkOut },
         { column: 'Work Time', type: String, width: 14, value: (r) => r.workTime },
+        { column: 'Counted Time', type: String, width: 14, value: (r) => r.countedTime },
+        { column: 'Overtime', type: String, width: 20, value: (r) => r.overtime },
+        { column: 'Overtime Reviewed By', type: String, width: 20, value: (r) => r.overtimeReviewedBy },
         { column: 'Break Time', type: String, width: 14, value: (r) => r.breakTime },
         { column: 'Breaks', type: Number, width: 10, value: (r) => r.breaks },
         { column: 'Absent Reason', type: String, width: 30, value: (r) => r.absentReason },
@@ -441,6 +641,8 @@ const AttendanceManagement = () => {
             <p className={`text-sm mt-1 ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>
               {tab === 'requests'
                 ? `${pendingCount} request${pendingCount !== 1 ? 's' : ''} waiting for review`
+                : tab === 'overtime'
+                ? `${pendingOvertimeCount} overtime entr${pendingOvertimeCount !== 1 ? 'ies' : 'y'} waiting for review`
                 : `${records.length} record${records.length !== 1 ? 's' : ''} · last refreshed ${lastRefresh.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`}
             </p>
           </div>
@@ -533,6 +735,7 @@ const AttendanceManagement = () => {
           {[
             { key: 'attendance', label: 'Attendance', icon: Users },
             { key: 'requests', label: 'Requests', icon: Inbox },
+            { key: 'overtime', label: 'Overtime', icon: Timer },
           ].map((t) => {
             const active = tab === t.key;
             return (
@@ -552,6 +755,11 @@ const AttendanceManagement = () => {
                     {pendingCount}
                   </span>
                 )}
+                {t.key === 'overtime' && pendingOvertimeCount > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 inline-flex items-center justify-center rounded-full text-xs font-bold bg-amber-500 text-white">
+                    {pendingOvertimeCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -561,8 +769,22 @@ const AttendanceManagement = () => {
 
         {tab === 'requests' ? (
           <RequestsTab isDarkMode={isDarkMode} pendingCount={pendingCount} />
+        ) : tab === 'overtime' ? (
+          <OvertimeTab isDarkMode={isDarkMode} pendingCount={pendingOvertimeCount} />
         ) : (
         <>
+        {pendingOvertimeCount > 0 && (
+          <button
+            onClick={() => setTab('overtime')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl border text-left transition-colors cursor-pointer ${isDarkMode ? 'border-amber-500/30 bg-amber-500/5 hover:bg-amber-500/10 text-amber-200' : 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800'}`}
+          >
+            <Timer className="w-5 h-5 flex-shrink-0" />
+            <span className="text-sm flex-1">
+              <span className="font-semibold">{pendingOvertimeCount} overtime entr{pendingOvertimeCount !== 1 ? 'ies' : 'y'}</span> waiting for review
+            </span>
+            <span className="text-sm font-semibold">Review →</span>
+          </button>
+        )}
         {pendingCount > 0 && (
           <button
             onClick={() => setTab('requests')}
@@ -707,6 +929,11 @@ const AttendanceManagement = () => {
                             currentSessionStart={r.currentSessionStart}
                             isWorking={isWorking}
                           />
+                          {overtimeNote(r) && (
+                            <p className={`text-xs mt-1 whitespace-nowrap font-medium ${NOTE_TONE[overtimeNote(r).tone]}`}>
+                              {overtimeNote(r).text}
+                            </p>
+                          )}
                         </td>
 
                         <td className={`${tdClass} font-mono text-sm ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>{toShort(r.totalBreakSeconds)}</td>

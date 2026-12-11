@@ -68,6 +68,11 @@ export const statsKeys = {
     "drilldown",
     params,
   ],
+  techniciansProductivity: (params = {}) => [
+    ...statsKeys.techniciansRoot(),
+    "productivity",
+    params,
+  ],
 };
 
 const reportQueryDefaults = {
@@ -192,6 +197,16 @@ export const useComplaintsTimeToResolveDrilldownStats = (params, options = {}) =
     queryKey: statsKeys.complaintsTimeToResolveDrilldown(params || {}),
     queryFn: () => statsService.complaints.timeToResolveDrilldown(params || {}),
     enabled: options.enabled ?? Boolean(params?.interval && params?.period),
+  });
+};
+
+export const useTechniciansProductivityStats = (params, options = {}) => {
+  return useQuery({
+    ...reportQueryDefaults,
+    ...options,
+    queryKey: statsKeys.techniciansProductivity(params || {}),
+    queryFn: () => statsService.technicians.productivity(params || {}),
+    enabled: options.enabled ?? Boolean(params?.from && params?.to),
   });
 };
 

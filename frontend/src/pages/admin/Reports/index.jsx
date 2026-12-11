@@ -4,6 +4,7 @@ import {
   Building2,
   CalendarCheck,
   Filter,
+  Gauge,
   Hourglass,
   LineChart,
   Timer,
@@ -20,6 +21,7 @@ import ComplaintStoreLeaderboardReportCard from "./components/ComplaintStoreLead
 import ComplaintTimeToResolveReportCard from "./components/ComplaintTimeToResolveReportCard";
 import ComplaintAgingReportCard from "./components/ComplaintAgingReportCard";
 import AttendanceReportCard from "./components/AttendanceReportCard";
+import ProductivityReportCard from "./components/ProductivityReportCard";
 
 const ReportsPage = () => {
   const { isDarkMode } = useTheme();
@@ -33,6 +35,7 @@ const ReportsPage = () => {
       { key: "timeToResolve", label: "Time to Resolve", icon: Timer },
       { key: "aging", label: "Aging", icon: Hourglass },
       { key: "technicians", label: "Technicians", icon: BarChart3 },
+      { key: "productivity", label: "Productivity", icon: Gauge },
       { key: "attendance", label: "Attendance", icon: CalendarCheck },
     ],
     []
@@ -75,6 +78,12 @@ const ReportsPage = () => {
           title: "Technicians",
           description:
             "Technician performance analytics for the selected period.",
+        };
+      case "productivity":
+        return {
+          title: "Productivity",
+          description:
+            "Technician attendance compared with time actually spent on complaints, by day, week or month.",
         };
       case "attendance":
         return {
@@ -142,6 +151,9 @@ const ReportsPage = () => {
         </div>
         <div className={activeTab === "technicians" ? "block" : "hidden"}>
           <TechniciansReportCard />
+        </div>
+        <div className={activeTab === "productivity" ? "block" : "hidden"}>
+          <ProductivityReportCard />
         </div>
         <div className={activeTab === "attendance" ? "block" : "hidden"}>
           <AttendanceReportCard />

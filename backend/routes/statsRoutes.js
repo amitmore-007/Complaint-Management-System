@@ -12,6 +12,7 @@ import {
   getComplaintAgingDrilldownStats,
   getComplaintTimeToResolveDrilldownStats,
   getTechnicianDrilldownStats,
+  getTechnicianProductivityStats,
   getComplaintStatusFunnelDrilldownStats,
 } from "../controllers/statsController.js";
 
@@ -69,5 +70,6 @@ router.get(
   getTechnicianAssignedVsResolvedStats,
 );
 router.get("/technicians/drilldown", authenticateAdmin, getTechnicianDrilldownStats);
+router.get("/technicians/productivity", authenticateAdmin, getTechnicianProductivityStats);
 
 export default router;

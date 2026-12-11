@@ -104,5 +104,12 @@ export const statsService = {
       });
       return res.data;
     },
+
+    productivity: async (params = {}) => {
+      const res = await api.get(endpoints.stats.techniciansProductivity, {
+        params: cleanParams(params),
+      });
+      return res.data;
+    },
   },
 };

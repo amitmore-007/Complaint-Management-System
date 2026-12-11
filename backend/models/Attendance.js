@@ -23,6 +23,25 @@ const requestSchema = new mongoose.Schema(
   { _id: false }
 );
 
+/**
+ * Work beyond the daily limit, raised at check-out. Until an admin approves
+ * it, only the limit counts; `workSeconds` is the total that was reviewed, so
+ * more work later the same day (split shift) asks again.
+ */
+const overtimeSchema = new mongoose.Schema(
+  {
+    status: { type: String, enum: ['pending', 'approved', 'rejected'], required: true },
+    workSeconds: { type: Number, required: true },
+    thresholdSeconds: { type: Number, required: true },
+    requestedAt: { type: Date, required: true },
+    reviewedBy: { type: String, default: null },
+    reviewedByName: { type: String, default: null },
+    reviewedAt: { type: Date, default: null },
+    rejectionReason: { type: String, trim: true, maxlength: 300, default: null },
+  },
+  { _id: false }
+);
+
 const attendanceSchema = new mongoose.Schema(
   {
     userId: { type: String, required: true },
@@ -47,6 +66,7 @@ const attendanceSchema = new mongoose.Schema(
     absentSource: { type: String, enum: ['self', 'auto', null], default: null },
     markedAbsentAt: { type: Date, default: null },
     request: { type: requestSchema, default: null },
+    overtime: { type: overtimeSchema, default: null },
     currentSessionStart: { type: Date, default: null },
 
     sessions: [sessionSchema],
@@ -60,5 +80,6 @@ const attendanceSchema = new mongoose.Schema(
 // one record per user per day
 attendanceSchema.index({ userId: 1, date: 1 }, { unique: true });
 attendanceSchema.index({ 'request.status': 1, date: -1 });
+attendanceSchema.index({ 'overtime.status': 1, date: -1 });
 
 export default mongoose.model('Attendance', attendanceSchema);

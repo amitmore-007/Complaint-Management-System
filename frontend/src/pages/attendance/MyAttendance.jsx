@@ -111,6 +111,16 @@ const absentNote = (record) => {
   return record.absentReason ? `Reason: ${record.absentReason}` : 'No reason given';
 };
 
+// Work beyond the daily limit, as the employee should read it; null if none.
+const overtimeNote = (record) => {
+  const ot = record?.overtime;
+  if (!ot) return null;
+  const extra = toShort(Math.max(0, ot.workSeconds - ot.thresholdSeconds));
+  if (ot.status === 'pending') return `+${extra} overtime · waiting for admin approval`;
+  if (ot.status === 'approved') return `+${extra} overtime approved`;
+  return ot.rejectionReason ? `Overtime rejected: ${ot.rejectionReason}` : 'Overtime rejected by admin';
+};
+
 // ── live timer ───────────────────────────────────────────────────────────────
 
 const LiveTimer = ({ baseSeconds, currentSessionStart, active }) => {
@@ -340,6 +350,9 @@ const MyAttendance = () => {
                       In at {fmtTime(attendance.checkInTime)}
                       {attendance.checkOutTime && ` · Out at ${fmtTime(attendance.checkOutTime)}`}
                     </p>
+                  )}
+                  {overtimeNote(attendance) && (
+                    <p className="text-xs mt-1 font-medium text-amber-500">{overtimeNote(attendance)}</p>
                   )}
                 </div>
 
@@ -675,7 +688,14 @@ const MyAttendance = () => {
                               </td>
                               <td className={`px-4 py-3 text-xs font-mono ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>{fmtTime(r.checkInTime)}</td>
                               <td className={`px-4 py-3 text-xs font-mono ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>{fmtTime(r.checkOutTime)}</td>
-                              <td className={`px-4 py-3 font-mono font-semibold text-xs ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{toShort(r.totalWorkSeconds)}</td>
+                              <td className={`px-4 py-3 font-mono font-semibold text-xs ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                                {toShort(r.totalWorkSeconds)}
+                                {overtimeNote(r) && (
+                                  <p className="font-sans font-normal mt-0.5 max-w-[220px] truncate text-amber-500" title={overtimeNote(r)}>
+                                    {overtimeNote(r)}
+                                  </p>
+                                )}
+                              </td>
                               <td className={`px-4 py-3 font-mono text-xs ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>{toShort(r.totalBreakSeconds)}</td>
                               <td className="px-4 py-3">
                                 <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${s.historyBg} ${s.historyText}`}>

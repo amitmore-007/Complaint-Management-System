@@ -5,6 +5,8 @@ import {
   requestAttendance,
   listRequests,
   reviewRequest,
+  listOvertime,
+  reviewOvertime,
   getCalendar,
   saveCalendar,
   startBreak,
@@ -37,6 +39,8 @@ router.get('/calendar', authenticateAny, getCalendar);
 router.get('/summary', authenticateAdmin, getSummary);
 router.get('/requests', authenticateAdmin, listRequests);
 router.patch('/requests/:id', authenticateAdmin, reviewRequest);
+router.get('/overtime', authenticateAdmin, listOvertime);
+router.patch('/overtime/:id', authenticateAdmin, reviewOvertime);
 router.put('/calendar', authenticateAdmin, saveCalendar);
 router.get('/', authenticateAdmin, listAll);
 

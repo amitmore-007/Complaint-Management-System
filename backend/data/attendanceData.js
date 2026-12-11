@@ -62,6 +62,34 @@ export const attendanceData = {
     return Attendance.find(filter).sort({ "request.requestedAt": -1 }).limit(200);
   },
 
+  listOvertime: ({ status, from, to }) => {
+    const filter = { overtime: { $ne: null } };
+    if (status) filter["overtime.status"] = status;
+    if (from || to) {
+      filter.date = {};
+      if (from) filter.date.$gte = from;
+      if (to) filter.date.$lte = to;
+    }
+    return Attendance.find(filter).sort({ "overtime.requestedAt": -1 }).limit(200);
+  },
+
+  /** Technician records with `date` (YYYY-MM-DD) in [from, to], for reports. */
+  listTechniciansBetween: ({ from, to }) =>
+    Attendance.find({
+      userRole: "technician",
+      date: { $gte: from, $lte: to },
+    })
+      .select("userId userName date currentStatus sessions totalWorkSeconds overtime")
+      .lean(),
+
+  /** Review only the overtime the admin actually saw; null if it changed. */
+  reviewOvertime: ({ id, workSeconds, set }) =>
+    Attendance.findOneAndUpdate(
+      { _id: id, "overtime.status": "pending", "overtime.workSeconds": workSeconds },
+      { $set: set },
+      { new: true },
+    ),
+
   listForUser: ({ userId, limit }) =>
     Attendance.find({ userId: String(userId) }).sort({ date: -1 }).limit(limit),
 

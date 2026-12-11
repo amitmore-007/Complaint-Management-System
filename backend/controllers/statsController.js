@@ -17,6 +17,8 @@ import {
   getTechnicianDrilldown,
   getComplaintsStatusFunnelDrilldown,
 } from "../services/statsService.js";
+import { productivityService } from "../services/productivityService.js";
+import { respondWithError } from "../utils/httpError.js";
 
 export const getComplaintCreatedVsResolvedStats = async (req, res) => {
   try {
@@ -265,6 +267,17 @@ export const getComplaintTimeToResolveDrilldownStats = async (req, res) => {
   } catch (error) {
     console.error("TTR drilldown error:", error);
     res.status(error.status || 500).json({ success: false, message: error.message || "Internal server error" });
+  }
+};
+
+export const getTechnicianProductivityStats = async (req, res) => {
+  try {
+    const { from, to, interval } = req.query;
+    const data = await productivityService.getTechnicianProductivity({ from, to, interval });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error("Technician productivity stats error:", error);
+    respondWithError(res, error, "Internal server error");
   }
 };
 

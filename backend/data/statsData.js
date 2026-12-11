@@ -284,6 +284,36 @@ export const statsData = {
     };
   },
 
+  /**
+   * Complaints a technician worked on that could overlap [from, to): started
+   * before `to`, and resolved after `from` or still in progress.
+   */
+  technicianWorkIntervals: ({ from, to }) =>
+    Complaint.find({
+      assignedTechnician: { $ne: null },
+      startedAt: { $ne: null, $lt: to },
+      $or: [
+        { completedAt: { $gte: from } },
+        { completedAt: null, resolvedAt: { $gte: from } },
+        { status: "in-progress" },
+      ],
+    })
+      .select("assignedTechnician startedAt completedAt resolvedAt status")
+      .lean(),
+
+  /** Resolved in [from, to), dated by completedAt, falling back to resolvedAt. */
+  technicianResolutions: ({ from, to }) =>
+    Complaint.find({
+      status: "resolved",
+      assignedTechnician: { $ne: null },
+      $or: [
+        { completedAt: { $ne: null, $gte: from, $lt: to } },
+        { completedAt: null, resolvedAt: { $ne: null, $gte: from, $lt: to } },
+      ],
+    })
+      .select("assignedTechnician completedAt resolvedAt")
+      .lean(),
+
   findTechniciansByIds: (ids) =>
     User.find({ _id: { $in: ids }, role: "technician" }).select(
       "name phoneNumber",

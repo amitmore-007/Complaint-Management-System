@@ -27,6 +27,16 @@ export const attendanceService = {
     return data.attendance;
   },
 
+  listOvertime: async (params = {}) => {
+    const { data } = await api.get(endpoints.attendance.overtime, { params });
+    return data.records;
+  },
+
+  reviewOvertime: async ({ id, action, reason }) => {
+    const { data } = await api.patch(endpoints.attendance.reviewOvertime(id), { action, reason });
+    return data.attendance;
+  },
+
   getCalendar: async () => {
     const { data } = await api.get(endpoints.attendance.calendar);
     return data.calendar;

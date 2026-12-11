@@ -76,6 +76,16 @@ const absentNote = (record) => {
   return record.absentReason ? `Reason: ${record.absentReason}` : null;
 };
 
+// Work beyond the daily limit, as the employee should read it; null if none.
+const overtimeNote = (record) => {
+  const ot = record?.overtime;
+  if (!ot) return null;
+  const extra = toHM(Math.max(0, ot.workSeconds - ot.thresholdSeconds));
+  if (ot.status === 'pending') return `+${extra} overtime · waiting for admin approval`;
+  if (ot.status === 'approved') return `+${extra} overtime approved`;
+  return ot.rejectionReason ? `Overtime rejected: ${ot.rejectionReason}` : 'Overtime rejected by admin';
+};
+
 // ── PIN input ─────────────────────────────────────────────────────────────
 
 const PinInput = ({ value, onChange, disabled }) => {
@@ -391,6 +401,9 @@ const AttendancePortal = () => {
                   <div className="text-center py-4">
                     <p className="text-sm font-semibold text-gray-600 dark:text-gray-300">You're done for today ✓</p>
                     <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">Total: {toHM(attendance?.totalWorkSeconds)}</p>
+                    {overtimeNote(attendance) && (
+                      <p className="text-xs font-medium text-amber-600 dark:text-amber-400 mt-1">{overtimeNote(attendance)}</p>
+                    )}
                   </div>
                 )}
               </div>
