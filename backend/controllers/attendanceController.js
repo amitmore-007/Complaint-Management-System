@@ -112,7 +112,7 @@ export const startBreak = async (req, res) => {
 // POST /api/attendance/break/end
 export const endBreak = async (req, res) => {
   try {
-    const attendance = await attendanceService.endBreak(req.user.id);
+    const attendance = await attendanceService.endBreak(req.user);
     res.status(200).json({ success: true, attendance });
   } catch (error) {
     console.error("End break error:", error);

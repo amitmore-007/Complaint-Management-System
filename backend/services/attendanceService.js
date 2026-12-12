@@ -88,6 +88,32 @@ const closeOpenSession = (record, now, onlyType = null) => {
 };
 
 /**
+ * A break this long was really the end of the shift: people press Start Break
+ * instead of Check Out, then End Break or Check Out the next morning.
+ */
+const STALE_BREAK_HOURS = 4;
+
+const isStaleBreak = (session, now) =>
+  session?.type === "break" &&
+  !session.endTime &&
+  now.getTime() - new Date(session.startTime).getTime() >= STALE_BREAK_HOURS * 3600 * 1000;
+
+/**
+ * End the shift where the stale break began. The break is closed at its own
+ * start, so the night is counted as neither work nor break.
+ */
+const closeShiftAtBreakStart = (record, openBreak) => {
+  openBreak.endTime = openBreak.startTime;
+  record.currentStatus = "checked_out";
+  record.currentSessionStart = null;
+  record.checkOutTime = openBreak.startTime;
+  record.markModified("sessions");
+};
+
+const fmtIst = (date) =>
+  DateTime.fromJSDate(new Date(date)).setZone(TIMEZONE).toFormat("d LLL, h:mm a");
+
+/**
  * Daily work limit. Anything above it at check-out needs an admin's approval
  * before it counts. Read per call, like the check-in window.
  */
@@ -363,13 +389,37 @@ export const attendanceService = {
     return record;
   },
 
-  endBreak: async (userId) => {
-    const record = await attendanceData.findActive(userId);
+  /**
+   * Takes the full user: a break left running from an earlier day closes that
+   * shift and checks the user in for today instead, so today gets its own
+   * record (and is not marked absent) rather than extending yesterday's.
+   */
+  endBreak: async (user) => {
+    const record = await attendanceData.findActive(user.id);
     if (!record || record.currentStatus !== "on_break") {
       throw createHttpError(400, "You are not on a break.");
     }
 
     const now = new Date();
+    const openBreak = findLast(record.sessions, (s) => s.type === "break" && !s.endTime);
+
+    if (record.date !== todayDate() && isStaleBreak(openBreak, now)) {
+      const breakStart = openBreak.startTime;
+      closeShiftAtBreakStart(record, openBreak);
+      flagOvertime(record, now);
+      await attendanceData.save(record);
+
+      try {
+        const { record: today } = await attendanceService.checkIn(user);
+        return today;
+      } catch (error) {
+        throw createHttpError(
+          error.statusCode ?? 500,
+          `Your break from ${fmtIst(breakStart)} was still running, so that shift was closed when the break began. ${error.message}`,
+        );
+      }
+    }
+
     closeOpenSession(record, now, "break");
 
     record.sessions.push({ type: "work", startTime: now });
@@ -386,12 +436,19 @@ export const attendanceService = {
     if (!record) throw createHttpError(400, "You have not checked in today.");
 
     const now = new Date();
-    closeOpenSession(record, now);
+    const openBreak = findLast(record.sessions, (s) => s.type === "break" && !s.endTime);
 
-    record.currentStatus = "checked_out";
-    record.currentSessionStart = null;
-    record.checkOutTime = now;
-    record.markModified("sessions");
+    // Checking out after a very long break: the shift really ended when the
+    // break began, so the hours since count as neither work nor break.
+    if (isStaleBreak(openBreak, now)) {
+      closeShiftAtBreakStart(record, openBreak);
+    } else {
+      closeOpenSession(record, now);
+      record.currentStatus = "checked_out";
+      record.currentSessionStart = null;
+      record.checkOutTime = now;
+      record.markModified("sessions");
+    }
     flagOvertime(record, now);
 
     await attendanceData.save(record);

@@ -204,6 +204,7 @@ const ProductivityReportCard = () => {
         { column: "Travel / Other (h)", type: Number, width: 17, value: (r) => toHours(r.otherSeconds) },
         { column: "Utilization", type: String, width: 12, value: (r) => utilization(r) },
         { column: "Resolved", type: Number, width: 10, value: (r) => r.resolvedCount },
+        { column: "Check-out Missed (days)", type: Number, width: 22, value: (r) => r.missedCheckoutDays ?? 0 },
         { column: "Overtime Pending", type: Number, width: 16, value: (r) => r.overtimePending },
       ];
       await writeXlsxFile(data, {
@@ -327,9 +328,12 @@ const ProductivityReportCard = () => {
         </div>
 
         <p className={`${isDarkMode ? "text-gray-400" : "text-gray-600"} text-xs leading-5`}>
-          <b>On complaints</b> is checked-in time while a complaint was in progress (Start Work → resolved); overlapping complaints count once.
+          <b>On complaints</b> is checked-in time while a complaint was in progress (Start Work → resolved); overlapping complaints count once,
+          and a complaint spanning several days counts only on the day it was started and the day it was resolved.
           {" "}<b>Travel / other</b> is the rest of the checked-in time — travel, waiting and idle time together.
           {" "}<b>Counted</b> caps each day at {toShort(report?.thresholdSeconds ?? 8 * 3600)} unless an admin approved the overtime.
+          {" "}Hours belong to the day the session started. A session longer than {report?.maxSessionHours ?? 16}h is a missed check-out:
+          it is counted as {toShort(report?.thresholdSeconds ?? 8 * 3600)} and flagged in red.
           {" "}A session still running counts after the technician takes a break or checks out.
         </p>
 
@@ -382,6 +386,11 @@ const ProductivityReportCard = () => {
                               {open ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                               {r.technicianName}
                             </span>
+                            {r.missedCheckoutDays > 0 && (
+                              <p className="text-xs font-medium text-red-500 ml-5">
+                                {r.missedCheckoutDays} day{r.missedCheckoutDays !== 1 ? "s" : ""} check-out missed
+                              </p>
+                            )}
                             {r.overtimePending > 0 && (
                               <p className="text-xs font-medium text-amber-600 ml-5">
                                 {r.overtimePending} overtime day{r.overtimePending !== 1 ? "s" : ""} pending
@@ -399,7 +408,14 @@ const ProductivityReportCard = () => {
                         {open &&
                           r.periods.map((p) => (
                             <tr key={p.period} className={isDarkMode ? "bg-white/[0.03]" : "bg-gray-50/70"}>
-                              <td className={`${td} pl-11 text-xs`}>{periodLabel(p.period, reportInterval)}</td>
+                              <td className={`${td} pl-11 text-xs`}>
+                                {periodLabel(p.period, reportInterval)}
+                                {p.missedCheckoutDays > 0 && (
+                                  <span className="ml-2 font-medium text-red-500">
+                                    {reportInterval === "day" ? "check-out missed" : `${p.missedCheckoutDays} missed check-out`}
+                                  </span>
+                                )}
+                              </td>
                               <td className={`${td} text-xs`}>{p.daysWorked}</td>
                               <td className={`${td} text-xs font-mono`}>{toShort(p.attendanceSeconds)}</td>
                               <td className={`${td} text-xs font-mono`}>{toShort(p.countedSeconds)}</td>

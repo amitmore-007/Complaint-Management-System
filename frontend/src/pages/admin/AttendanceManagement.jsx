@@ -236,6 +236,14 @@ const RequestRow = ({ r, isDarkMode, isOwn, review, busy }) => {
 
 const overtimeExtra = (ot) => Math.max(0, (ot?.workSeconds ?? 0) - (ot?.thresholdSeconds ?? 0));
 
+// Same rule as the productivity report: no real shift runs this long.
+const MAX_SESSION_SECONDS = 16 * 3600;
+const hasMissedCheckout = (r) =>
+  (r.sessions ?? []).some(
+    (s) => s.type === 'work' && s.endTime &&
+      (new Date(s.endTime) - new Date(s.startTime)) / 1000 > MAX_SESSION_SECONDS
+  );
+
 // Short note for the Work column; null when the day has no overtime.
 const overtimeNote = (r) => {
   const ot = r.overtime;
@@ -289,6 +297,11 @@ const OvertimeRow = ({ r, isDarkMode, isOwn, review, busy }) => {
               {' '}· limit {toShort(ot.thresholdSeconds)}
               {' '}· <span className="font-semibold text-amber-600">+{toShort(overtimeExtra(ot))} extra</span>
             </p>
+            {hasMissedCheckout(r) && (
+              <p className="text-xs mt-1 font-semibold text-red-500">
+                Check-out likely missed — one work session ran over 16h. Usually reject this.
+              </p>
+            )}
           </div>
         </div>
 

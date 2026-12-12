@@ -9,15 +9,23 @@ import { createHttpError } from "../utils/httpError.js";
 /**
  * Technician productivity: attendance time against time spent on complaints.
  *
- * Complaint time is the part of a technician's checked-in work sessions that
- * overlaps a complaint they had in progress (Start Work → resolved). Measuring
- * it inside attendance means an overnight or multi-day complaint never counts
- * hours the technician was not on duty, and overlapping complaints are never
- * counted twice. Everything else on duty — travel, waiting, idle — is "other".
+ * Attendance is rebuilt from the work sessions themselves rather than the
+ * stored daily total, because real-world records are messy:
+ *  - A session belongs to the IST day it started. A break left running
+ *    overnight and ended next morning puts that morning's work on yesterday's
+ *    record; counting by session start puts it back on the right day.
+ *  - A session longer than MAX_SESSION_HOURS is a missed check-out, not a
+ *    shift. It is capped at the daily limit and the day is flagged.
+ *  - Sessions are merged before summing, so nothing is ever counted twice.
  *
- * Days follow the attendance record's date (IST), so a night shift belongs to
- * the day it was checked in, exactly as on the Attendance page. Only closed
- * work sessions count; a session still running is counted once it ends.
+ * Complaint time is the part of those work sessions that overlaps a complaint
+ * the technician had in progress (Start Work → resolved), with overlapping
+ * complaints counted once. A complaint that spans days counts only on the day
+ * it was started and the day it was resolved — the days between were spent on
+ * other work. Everything else on duty (travel, waiting, idle) is "other".
+ *
+ * Only closed work sessions count; a session still running is counted once it
+ * ends.
  */
 
 // Attendance dates are IST calendar days, so periods are too.
@@ -25,6 +33,10 @@ const TIMEZONE = "Asia/Kolkata";
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const INTERVALS = ["day", "week", "month"];
 const MAX_RANGE_DAYS = 366;
+// No real shift runs this long; anything longer is a forgotten check-out.
+const MAX_SESSION_HOURS = 16;
+// A record dated a few days earlier can still hold sessions that start in range.
+const RECORD_LOOKBACK_DAYS = 3;
 
 const parseDay = (value, name) => {
   const day = ISO_DATE.test(String(value ?? ""))
@@ -41,7 +53,9 @@ const periodKey = (isoDate, interval) => {
   return interval === "week" ? day.startOf("week").toISODate() : day.toFormat("yyyy-MM");
 };
 
-const toIstDate = (date) => DateTime.fromJSDate(new Date(date)).setZone(TIMEZONE).toISODate();
+const istDateOfMs = (ms) => DateTime.fromMillis(ms).setZone(TIMEZONE).toISODate();
+const endOfIstDayMs = (ms) => DateTime.fromMillis(ms).setZone(TIMEZONE).endOf("day").toMillis();
+const startOfIstDayMs = (ms) => DateTime.fromMillis(ms).setZone(TIMEZONE).startOf("day").toMillis();
 
 /** Sorted, non-overlapping [startMs, endMs] pairs. */
 const mergeIntervals = (intervals) => {
@@ -54,6 +68,9 @@ const mergeIntervals = (intervals) => {
   }
   return merged;
 };
+
+const totalSeconds = (merged) =>
+  Math.floor(merged.reduce((sum, [s, e]) => sum + (e - s), 0) / 1000);
 
 /** Whole seconds where two merged interval lists overlap. */
 const overlapSeconds = (a, b) => {
@@ -71,20 +88,46 @@ const overlapSeconds = (a, b) => {
 };
 
 /**
- * When a complaint's work ended. Resolved: its resolution time. Still in
- * progress: now, but never past the end of the IST day it was started — a
- * complaint left open for weeks must not swallow every later work session.
+ * The windows in which a complaint counts as being worked on:
+ *  - resolved the same IST day: Start Work → resolved
+ *  - resolved on a later day: the rest of the start day, and the resolve day
+ *    up to resolution — never the days in between
+ *  - still in progress: Start Work → now, but not past the start day, so a
+ *    complaint left open for weeks cannot swallow later work
  */
-const complaintEndMs = (complaint, nowMs) => {
+const complaintSegments = (complaint, nowMs) => {
+  const startMs = new Date(complaint.startedAt).getTime();
+  const startDayEnd = endOfIstDayMs(startMs);
   const resolved = complaint.completedAt ?? complaint.resolvedAt;
-  if (resolved) return new Date(resolved).getTime();
-  if (complaint.status !== "in-progress") return null;
-  const endOfStartDay = DateTime.fromJSDate(new Date(complaint.startedAt))
-    .setZone(TIMEZONE)
-    .endOf("day")
-    .toMillis();
-  return Math.min(nowMs, endOfStartDay);
+
+  if (!resolved) {
+    if (complaint.status !== "in-progress") return [];
+    return [[startMs, Math.min(nowMs, startDayEnd)]];
+  }
+
+  const endMs = new Date(resolved).getTime();
+  if (endMs <= startDayEnd) return [[startMs, endMs]];
+  return [
+    [startMs, startDayEnd],
+    [startOfIstDayMs(endMs), endMs],
+  ];
 };
+
+/**
+ * A technician's closed work sessions as [startMs, endMs], each tagged with the
+ * IST day it started. Sessions over MAX_SESSION_HOURS are capped at the daily
+ * limit and marked as a missed check-out.
+ */
+const workSessions = (record, capSeconds) =>
+  (record.sessions ?? [])
+    .filter((s) => s.type === "work" && s.startTime && s.endTime)
+    .map((s) => {
+      const startMs = new Date(s.startTime).getTime();
+      let endMs = new Date(s.endTime).getTime();
+      const missedCheckout = endMs - startMs > MAX_SESSION_HOURS * 3600 * 1000;
+      if (missedCheckout) endMs = startMs + capSeconds * 1000;
+      return { day: istDateOfMs(startMs), interval: [startMs, endMs], missedCheckout };
+    });
 
 const blankTotals = () => ({
   attendanceSeconds: 0,
@@ -93,6 +136,7 @@ const blankTotals = () => ({
   otherSeconds: 0,
   resolvedCount: 0,
   daysWorked: 0,
+  missedCheckoutDays: 0,
   overtimePending: 0,
 });
 
@@ -120,12 +164,16 @@ export const productivityService = {
     const toIso = toDay.toISODate();
     const rangeStart = fromDay.toJSDate();
     const rangeEnd = toDay.plus({ days: 1 }).toJSDate();
+    const thresholdSeconds = attendanceService.overtimeThresholdSeconds();
 
     const [records, complaints, resolutions] = await Promise.all([
-      attendanceData.listTechniciansBetween({ from: fromIso, to: toIso }),
-      // A night shift on the last day runs past midnight; look one day further.
+      attendanceData.listTechniciansBetween({
+        from: fromDay.minus({ days: RECORD_LOOKBACK_DAYS }).toISODate(),
+        to: toIso,
+      }),
+      // A session on the last day can run past midnight; look further ahead.
       statsData.technicianWorkIntervals({
-        from: rangeStart,
+        from: fromDay.minus({ days: 1 }).toJSDate(),
         to: toDay.plus({ days: 2 }).toJSDate(),
       }),
       statsData.technicianResolutions({ from: rangeStart, to: rangeEnd }),
@@ -133,32 +181,58 @@ export const productivityService = {
 
     const nowMs = Date.now();
 
-    // technicianId -> merged complaint intervals
-    const complaintIntervals = new Map();
+    // technicianId -> merged complaint windows
+    const complaintWindows = new Map();
     for (const complaint of complaints) {
-      const endMs = complaintEndMs(complaint, nowMs);
-      if (endMs == null) continue;
       const id = String(complaint.assignedTechnician);
-      if (!complaintIntervals.has(id)) complaintIntervals.set(id, []);
-      complaintIntervals.get(id).push([new Date(complaint.startedAt).getTime(), endMs]);
+      if (!complaintWindows.has(id)) complaintWindows.set(id, []);
+      complaintWindows.get(id).push(...complaintSegments(complaint, nowMs));
     }
-    for (const [id, intervals] of complaintIntervals) {
-      complaintIntervals.set(id, mergeIntervals(intervals));
+    for (const [id, windows] of complaintWindows) {
+      complaintWindows.set(id, mergeIntervals(windows));
+    }
+
+    // technicianId -> day -> { intervals, missedCheckout }; plus each record by
+    // `${id}|${date}` for its overtime decision.
+    const days = new Map();
+    const recordByDay = new Map();
+    const names = new Map();
+    const overtimePendingRecords = [];
+
+    for (const record of records) {
+      const id = String(record.userId);
+      if (record.userName) names.set(id, record.userName);
+      recordByDay.set(`${id}|${record.date}`, record);
+      if (
+        record.overtime?.status === "pending" &&
+        record.date >= fromIso &&
+        record.date <= toIso
+      ) {
+        overtimePendingRecords.push(record);
+      }
+
+      for (const session of workSessions(record, thresholdSeconds)) {
+        if (session.day < fromIso || session.day > toIso) continue;
+        if (!days.has(id)) days.set(id, new Map());
+        const byDay = days.get(id);
+        if (!byDay.has(session.day)) byDay.set(session.day, { intervals: [], missedCheckout: false });
+        const entry = byDay.get(session.day);
+        entry.intervals.push(session.interval);
+        entry.missedCheckout ||= session.missedCheckout;
+      }
     }
 
     const technicians = new Map();
-    const techFor = (id, fallbackName) => {
+    const techFor = (id) => {
       if (!technicians.has(id)) {
         technicians.set(id, {
           technicianId: id,
-          technicianName: fallbackName || "Unknown",
+          technicianName: names.get(id) || "Unknown",
           totals: blankTotals(),
           periods: new Map(),
         });
       }
-      const tech = technicians.get(id);
-      if (fallbackName && tech.technicianName === "Unknown") tech.technicianName = fallbackName;
-      return tech;
+      return technicians.get(id);
     };
     const addToPeriod = (tech, key, delta) => {
       if (!tech.periods.has(key)) tech.periods.set(key, blankTotals());
@@ -166,34 +240,47 @@ export const productivityService = {
       addInto(tech.totals, delta);
     };
 
-    for (const record of records) {
-      const workIntervals = mergeIntervals(
-        (record.sessions ?? [])
-          .filter((s) => s.type === "work" && s.startTime && s.endTime)
-          .map((s) => [new Date(s.startTime).getTime(), new Date(s.endTime).getTime()]),
-      );
-      const attendanceSeconds = record.totalWorkSeconds || 0;
-      if (attendanceSeconds <= 0 && workIntervals.length === 0) continue;
+    for (const [id, byDay] of days) {
+      const complaintsForTech = complaintWindows.get(id) ?? [];
+      for (const [day, entry] of byDay) {
+        const work = mergeIntervals(entry.intervals);
+        const attendanceSeconds = totalSeconds(work);
+        if (attendanceSeconds <= 0) continue;
 
-      const id = String(record.userId);
-      const complaintSeconds = Math.min(
-        attendanceSeconds,
-        overlapSeconds(workIntervals, complaintIntervals.get(id) ?? []),
-      );
+        const complaintSeconds = Math.min(
+          attendanceSeconds,
+          overlapSeconds(work, complaintsForTech),
+        );
 
-      addToPeriod(techFor(id, record.userName), periodKey(record.date, period), {
+        // Counted: capped at the limit unless that day's overtime was approved,
+        // and then only up to the total the admin reviewed.
+        const overtime = recordByDay.get(`${id}|${day}`)?.overtime;
+        const countedSeconds =
+          overtime?.status === "approved"
+            ? Math.min(attendanceSeconds, overtime.workSeconds)
+            : Math.min(attendanceSeconds, overtime?.thresholdSeconds ?? thresholdSeconds);
+
+        addToPeriod(techFor(id), periodKey(day, period), {
+          ...blankTotals(),
+          attendanceSeconds,
+          countedSeconds,
+          complaintSeconds,
+          otherSeconds: attendanceSeconds - complaintSeconds,
+          daysWorked: 1,
+          missedCheckoutDays: entry.missedCheckout ? 1 : 0,
+        });
+      }
+    }
+
+    for (const record of overtimePendingRecords) {
+      addToPeriod(techFor(String(record.userId)), periodKey(record.date, period), {
         ...blankTotals(),
-        attendanceSeconds,
-        countedSeconds: attendanceService.countedWorkSeconds(record),
-        complaintSeconds,
-        otherSeconds: attendanceSeconds - complaintSeconds,
-        daysWorked: 1,
-        overtimePending: record.overtime?.status === "pending" ? 1 : 0,
+        overtimePending: 1,
       });
     }
 
     for (const complaint of resolutions) {
-      const date = toIstDate(complaint.completedAt ?? complaint.resolvedAt);
+      const date = istDateOfMs(new Date(complaint.completedAt ?? complaint.resolvedAt).getTime());
       if (date < fromIso || date > toIso) continue;
       addToPeriod(techFor(String(complaint.assignedTechnician)), periodKey(date, period), {
         ...blankTotals(),
@@ -229,11 +316,19 @@ export const productivityService = {
       from: fromIso,
       to: toIso,
       timezone: TIMEZONE,
-      thresholdSeconds: attendanceService.overtimeThresholdSeconds(),
+      thresholdSeconds,
+      maxSessionHours: MAX_SESSION_HOURS,
       technicians: rows,
     };
   },
 };
 
 // Exported for tests.
-export const _internal = { mergeIntervals, overlapSeconds, periodKey, complaintEndMs };
+export const _internal = {
+  mergeIntervals,
+  overlapSeconds,
+  periodKey,
+  complaintSegments,
+  workSessions,
+  MAX_SESSION_HOURS,
+};
