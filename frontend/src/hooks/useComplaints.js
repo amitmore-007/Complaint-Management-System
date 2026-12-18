@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import {
   useQuery,
   useMutation,
@@ -8,7 +9,16 @@ import { complaintService } from "../services/complaintService";
 import { adminKeys } from "./useAdmin";
 import { statsKeys } from "./useStats";
 import { appendPositionTo } from "../utils/geolocation";
-import { enqueueStatusUpdate, isNetworkError } from "../utils/offlineQueue";
+import {
+  enqueueStatusUpdate,
+  isNetworkError,
+  isTimeoutError,
+} from "../utils/offlineQueue";
+import {
+  compressFormDataImages,
+  DOCUMENT_OPTIONS,
+  PHOTO_OPTIONS,
+} from "../utils/compressImage";
 
 export const dashboardKeys = {
   technicianAssignments: () => ["dashboard", "technician", "assignments"],
@@ -444,9 +454,21 @@ export const useGeofenceFlaggedComplaints = () => {
  *
  * Resolves with `{ queued: true }` when the request never reached the server;
  * the update is safely in IndexedDB and callers must not treat that as done.
+ *
+ * Pass `onProgress` with the variables to follow a slow upload. It receives
+ * `{ stage: "locating" }` while the GPS fix is taken and photos are shrunk,
+ * `{ stage: "uploading", percent }` while bytes go up, and
+ * `{ stage: "processing" }` once they are sent and the server is storing them.
  */
 export const useUpdateComplaintStatus = () => {
   const queryClient = useQueryClient();
+  /**
+   * Idempotency key of an attempt that timed out, by `${id}:${status}`. That
+   * attempt may still land on the server, so the technician's retry reuses its
+   * key: if the first one did apply, the retry is a no-op there instead of a
+   * "Cannot change status from resolved to resolved" error.
+   */
+  const timedOutKeys = useRef(new Map());
 
   return useMutation({
     /**
@@ -458,14 +480,20 @@ export const useUpdateComplaintStatus = () => {
      * immediate retry on a connection that is still down.
      */
     retry: false,
-    mutationFn: async ({ id, payload }) => {
+    mutationFn: async ({ id, payload, onProgress }) => {
       const isFormData = payload instanceof FormData;
       const status = isFormData ? payload.get("status") : payload?.status;
+      const attemptKey = `${id}:${status}`;
 
       if (isFormData && GEOFENCED_STATUSES.includes(status)) {
         if (!payload.has("idempotencyKey")) {
-          payload.append("idempotencyKey", newIdempotencyKey());
+          payload.append(
+            "idempotencyKey",
+            timedOutKeys.current.get(attemptKey) ?? newIdempotencyKey(),
+          );
         }
+
+        onProgress?.({ stage: "locating" });
 
         /**
          * A failed capture is not a client-side veto. The server owns the
@@ -474,21 +502,65 @@ export const useUpdateComplaintStatus = () => {
          * answer. Blocking here would stop work at every unpinned store the
          * moment a technician denied the permission prompt.
          */
-        try {
-          await appendPositionTo(payload);
-        } catch (error) {
+        const capturePosition = appendPositionTo(payload).catch((error) => {
           console.warn("Location capture failed:", error.code, error.message);
           payload.set("locationErrorCode", error.code ?? "UNKNOWN");
-        }
+        });
+
+        // Shrinking photos overlaps the GPS fix, which takes seconds anyway.
+        await Promise.all([
+          capturePosition,
+          compressFormDataImages(payload, "resolutionPhotos", PHOTO_OPTIONS),
+          compressFormDataImages(payload, "complaintSheet", DOCUMENT_OPTIONS),
+        ]);
       }
 
+      const onUploadProgress = onProgress
+        ? ({ loaded, total }) => {
+            if (!total) return;
+            onProgress(
+              loaded >= total
+                ? { stage: "processing" }
+                : {
+                    stage: "uploading",
+                    percent: Math.round((loaded / total) * 100),
+                  },
+            );
+          }
+        : undefined;
+
       try {
-        return await complaintService.assignments.updateStatus(id, payload);
+        const result = await complaintService.assignments.updateStatus(
+          id,
+          payload,
+          { onUploadProgress },
+        );
+        timedOutKeys.current.delete(attemptKey);
+        return result;
       } catch (error) {
         if (isFormData && isNetworkError(error)) {
           await enqueueStatusUpdate({ complaintId: id, formData: payload });
           return { queued: true };
         }
+
+        if (isFormData && isTimeoutError(error)) {
+          // We stopped waiting, but the server may have finished regardless.
+          const applied = await complaintService
+            .getById(id)
+            .then((complaint) => complaint?.status === status)
+            .catch(() => false);
+
+          if (applied) {
+            timedOutKeys.current.delete(attemptKey);
+            return { confirmedAfterTimeout: true };
+          }
+
+          timedOutKeys.current.set(attemptKey, payload.get("idempotencyKey"));
+          throw new Error(
+            "Upload is taking too long — the signal may be weak. Your photos are still here; please tap the button again.",
+          );
+        }
+
         throw error;
       }
     },

@@ -6,6 +6,8 @@ const multipart = (payload) =>
     ? { headers: { "Content-Type": "multipart/form-data" } }
     : undefined;
 
+const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+
 /**
  * One complaint API for every role. The server scopes what you can see and
  * touch from the JWT, so there is no admin/client/technician variant here —
@@ -123,11 +125,18 @@ export const complaintService = {
       return data?.data?.complaints ?? [];
     },
 
-    updateStatus: async (complaintId, payload) => {
+    /**
+     * A resolve carries photos, video and the signed sheet, and the server
+     * only answers once it has pushed them all to storage — far past the 30s
+     * default on site mobile data. Matches Node's own 5-minute request limit.
+     */
+    updateStatus: async (complaintId, payload, { onUploadProgress } = {}) => {
       const { data } = await api.patch(
         endpoints.complaints.updateStatus(complaintId),
         payload,
-        multipart(payload),
+        payload instanceof FormData
+          ? { ...multipart(payload), timeout: UPLOAD_TIMEOUT_MS, onUploadProgress }
+          : undefined,
       );
       return data;
     },

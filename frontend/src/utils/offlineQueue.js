@@ -86,11 +86,20 @@ const deserializeFormData = ({ fields, files }) => {
   return formData;
 };
 
+/**
+ * True when the client gave up waiting. Not the same as offline: the request
+ * may well have reached the server and still be applying, so it must not be
+ * reported as "no connection" — the caller has to go and check.
+ */
+export const isTimeoutError = (error) =>
+  !error?.response &&
+  (error?.code === "ECONNABORTED" || error?.code === "ETIMEDOUT");
+
 /** True when the request never reached the server — the only queueable case. */
 export const isNetworkError = (error) =>
   !error?.response &&
+  !isTimeoutError(error) &&
   (error?.code === "ERR_NETWORK" ||
-    error?.code === "ECONNABORTED" ||
     error?.message === "Network Error" ||
     !navigator.onLine);
 
@@ -147,8 +156,9 @@ export const flushStatusUpdateQueue = async (send) => {
       await removeEntry(entry.id);
       synced += 1;
     } catch (error) {
-      if (isNetworkError(error)) {
-        // Still offline — leave it for the next attempt.
+      if (isNetworkError(error) || isTimeoutError(error)) {
+        // Still offline, or too slow to tell — leave it for the next attempt.
+        // The idempotency key makes a replay of an applied update harmless.
         pending += 1;
         continue;
       }

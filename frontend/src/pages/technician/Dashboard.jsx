@@ -111,15 +111,19 @@ const TechnicianDashboard = () => {
   const inventoryItemsQuery = useTechnicianInventoryItemNames();
   const inventoryItems = inventoryItemsQuery.data ?? [];
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
   const [showStartWorkConfirm, setShowStartWorkConfirm] = useState(false);
   const [pendingStartComplaint, setPendingStartComplaint] = useState(null);
   const [isStartingWork, setIsStartingWork] = useState(false);
 
+  // Resolves true once the update is applied or safely queued, false when it
+  // failed — so the resolution modal stays open with the technician's photos.
   const updateComplaintStatus = async (
     complaintId,
     newStatus,
     notes = "",
-    resolutionData = null
+    resolutionData = null,
+    { onProgress } = {}
   ) => {
     try {
       const formData = new FormData();
@@ -165,21 +169,25 @@ const TechnicianDashboard = () => {
         toast.error(
           "Resolution notes are required when completing a complaint"
         );
-        return;
+        return false;
       }
 
       // Capturing a good GPS fix takes a few seconds — say so rather than
-      // leaving the technician staring at a spinner.
-      const locatingToast = toast.loading("Confirming you are at the store…");
+      // leaving the technician staring at a spinner. The resolution modal
+      // shows its own progress, so only the start-work path needs the toast.
+      const locatingToast = onProgress
+        ? null
+        : toast.loading("Confirming you are at the store…");
 
       let result;
       try {
         result = await updateStatusMutation.mutateAsync({
           id: complaintId,
           payload: formData,
+          onProgress,
         });
       } finally {
-        toast.dismiss(locatingToast);
+        if (locatingToast) toast.dismiss(locatingToast);
       }
 
       // Never reached the server — parked on this device by the offline queue.
@@ -187,7 +195,7 @@ const TechnicianDashboard = () => {
         toast.success(
           "No connection. Saved on this device and will sync automatically.",
         );
-        return;
+        return true;
       }
 
       toast.success(
@@ -204,6 +212,7 @@ const TechnicianDashboard = () => {
           `/technician/billing?complaintId=${encodeURIComponent(complaintId)}`
         );
       }
+      return true;
     } catch (error) {
       console.error("âŒ Update status error:", error);
       const errorMessage =
@@ -211,6 +220,7 @@ const TechnicianDashboard = () => {
         error?.message ||
         "Failed to update status";
       toast.error(errorMessage);
+      return false;
     }
   };
 
@@ -400,17 +410,19 @@ const TechnicianDashboard = () => {
 
     setIsSubmitting(true);
     try {
-      await updateComplaintStatus(
+      const done = await updateComplaintStatus(
         selectedComplaint._id,
         "resolved",
         "",
-        resolutionData
+        resolutionData,
+        { onProgress: setUploadProgress }
       );
-      closeResolutionModal();
+      if (done) closeResolutionModal();
     } catch (error) {
       console.error("Resolution submission error:", error);
     } finally {
       setIsSubmitting(false);
+      setUploadProgress(null);
     }
   };
 
@@ -1265,6 +1277,7 @@ const TechnicianDashboard = () => {
             onClose={closeResolutionModal}
             onSubmit={handleResolutionSubmit}
             isSubmitting={isSubmitting}
+            uploadProgress={uploadProgress}
             isDarkMode={isDarkMode}
           />
         )}

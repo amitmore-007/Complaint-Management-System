@@ -25,6 +25,20 @@ const getMissing = (data) => {
   return missing;
 };
 
+// What the technician sees while a submit is in flight. Uploading gets a real
+// percentage; the other two stages have no measurable progress.
+const describeProgress = (progress) => {
+  switch (progress?.stage) {
+    case "uploading":
+      return { label: `Uploading… ${progress.percent}%`, percent: progress.percent };
+    case "processing":
+      return { label: "Uploaded. Saving on server…", percent: 100 };
+    case "locating":
+    default:
+      return { label: "Confirming you are at the store…", percent: null };
+  }
+};
+
 const joinList = (items) =>
   items.length > 1
     ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
@@ -50,9 +64,11 @@ const ResolutionModal = ({
   onClose,
   onSubmit,
   isSubmitting,
+  uploadProgress,
   isDarkMode,
 }) => {
   const missing = getMissing(resolutionData);
+  const progress = isSubmitting ? describeProgress(uploadProgress) : null;
   const isComplete = missing.length === 0;
   const muted = isDarkMode ? "text-gray-400" : "text-gray-600";
   const divider = isDarkMode ? "border-white/10" : "border-gray-200";
@@ -89,8 +105,9 @@ const ResolutionModal = ({
           <button
             type="button"
             onClick={onClose}
+            disabled={isSubmitting}
             aria-label="Close"
-            className={`-mr-2 p-2 rounded-lg transition-colors ${
+            className={`-mr-2 p-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
               isDarkMode
                 ? "text-gray-400 hover:bg-white/10"
                 : "text-gray-600 hover:bg-gray-100"
@@ -235,16 +252,40 @@ const ResolutionModal = ({
         <div
           className={`px-4 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 border-t ${divider}`}
         >
-          {missing.length > 0 && (
+          {missing.length > 0 && !progress && (
             <p className={`text-xs mb-2 ${muted}`}>
               Add {joinList(missing)} to continue.
             </p>
+          )}
+          {progress && (
+            <div className="mb-3" role="status" aria-live="polite">
+              <p className={`text-xs mb-1.5 ${muted}`}>{progress.label}</p>
+              <div
+                className={`h-2 w-full overflow-hidden rounded-full ${
+                  isDarkMode ? "bg-white/10" : "bg-gray-200"
+                }`}
+              >
+                {progress.percent === null ? (
+                  <div className="h-full w-1/3 rounded-full bg-blue-600 animate-pulse" />
+                ) : (
+                  <div
+                    className={`h-full rounded-full bg-blue-600 transition-[width] duration-300 ${
+                      uploadProgress?.stage === "processing" ? "animate-pulse" : ""
+                    }`}
+                    style={{ width: `${progress.percent}%` }}
+                  />
+                )}
+              </div>
+            </div>
           )}
           <div className="flex gap-3">
             <button
               type="button"
               onClick={onClose}
-              className={`flex-1 py-3 px-4 border rounded-xl font-semibold transition-colors ${
+              // Closing mid-upload would wipe the form while the request is
+              // still running, leaving the technician unsure what was saved.
+              disabled={isSubmitting}
+              className={`flex-1 py-3 px-4 border rounded-xl font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                 isDarkMode
                   ? "border-white/10 text-gray-300 hover:bg-white/10"
                   : "border-gray-300 text-gray-700 hover:bg-gray-50"
